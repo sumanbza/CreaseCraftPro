@@ -48,6 +48,18 @@ const MASTER_CAPABILITIES_CATALOGUE = [
 
 const EMPTY_LIST = [];
 
+// Installed as an app (home screen / desktop) rather than open in a browser tab.
+const isRunningInstalled = () =>
+  typeof window !== 'undefined' &&
+  (window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true);
+
+// iPhone/iPad (iPadOS reports itself as a Mac with touch). iOS has no install
+// prompt: people add the app with Safari's Share > Add to Home Screen.
+const isIosDevice = () =>
+  typeof navigator !== 'undefined' &&
+  (/iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
 // Merge Firestore result lists, de-duplicating by document id.
 const mergeById = (...lists) => {
   const byId = new Map();
@@ -205,6 +217,35 @@ export default function App() {
     setNotification({ msg, type });
     clearTimeout(notifyTimerRef.current);
     notifyTimerRef.current = setTimeout(() => setNotification(null), 3500);
+  };
+
+  // ---- Install as an app (PWA) ---------------------------------------------
+  // Chrome/Edge/Android fire `beforeinstallprompt`; we keep it and show our own
+  // "Install App" button. iOS has no prompt, so the button opens instructions.
+  const [installPrompt, setInstallPrompt] = useState(null);
+  const [installHelp, setInstallHelp] = useState(null); // null | 'install' | 'push'
+  const [isInstalled, setIsInstalled] = useState(isRunningInstalled);
+  const isIos = isIosDevice();
+  useEffect(() => {
+    const onPrompt = (e) => { e.preventDefault(); setInstallPrompt(e); };
+    const onInstalled = () => { setInstallPrompt(null); setIsInstalled(true); };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+  const canOfferInstall = !isInstalled && (!!installPrompt || isIos);
+  const handleInstallClick = async () => {
+    if (installPrompt) {
+      installPrompt.prompt();
+      const { outcome } = await installPrompt.userChoice;
+      setInstallPrompt(null);
+      if (outcome === 'accepted') triggerNotify('CreaseCraft is installed. Open it from your home screen or apps list.', 'success');
+    } else if (isIos) {
+      setInstallHelp('install');
+    }
   };
 
   useEffect(() => {
@@ -434,6 +475,11 @@ export default function App() {
   };
 
   const requestPushNotifications = async () => {
+    // iPhones only allow push for apps added to the home screen (iOS 16.4+).
+    if (isIos && !isInstalled) {
+      setInstallHelp('push');
+      return;
+    }
     if (!('Notification' in window)) {
       triggerNotify('This browser does not support push notifications.', 'info');
       return;
@@ -1105,9 +1151,52 @@ export default function App() {
     return { acuteWorkload, chronicWorkload, ratio, acuteBalls, latestSoreness, status, color, bg, border, isSpin, spikeLimit };
   };
 
+  // iPhone/iPad: how to add the app to the home screen (also required for push).
+  const installHelpModal = installHelp && (
+    <div
+      className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-[60] flex items-end sm:items-center justify-center p-4"
+      onClick={() => setInstallHelp(null)}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="install-help-title"
+        className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-sm p-6 shadow-2xl space-y-4 text-slate-100"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-3">
+          <img src="/apple-touch-icon.png" alt="" className="h-11 w-11 rounded-xl" />
+          <h3 id="install-help-title" className="font-extrabold text-base text-white">
+            {installHelp === 'push' ? 'Install CreaseCraft to get notifications' : 'Install CreaseCraft'}
+          </h3>
+        </div>
+        {installHelp === 'push' && (
+          <p className="text-xs text-slate-300">
+            On iPhone and iPad, notifications only work once CreaseCraft is added to your home screen.
+          </p>
+        )}
+        <ol className="text-xs text-slate-300 space-y-2.5 list-decimal list-inside">
+          <li>Open this page in <strong className="text-white">Safari</strong>.</li>
+          <li>Tap the <strong className="text-white">Share</strong> button <span aria-hidden="true">(the square with an arrow ⬆️)</span>.</li>
+          <li>Scroll down and tap <strong className="text-white">Add to Home Screen</strong>, then <strong className="text-white">Add</strong>.</li>
+          <li>Open <strong className="text-white">CreaseCraft</strong> from your home screen and sign in.</li>
+          {installHelp === 'push' && <li>Tap <strong className="text-white">🔔 Enable Push</strong> again and allow notifications.</li>}
+        </ol>
+        <button
+          type="button"
+          onClick={() => setInstallHelp(null)}
+          className="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs py-3 rounded-xl transition-all"
+        >
+          Got it
+        </button>
+      </div>
+    </div>
+  );
+
   if (!userProfile) {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-center items-center p-4 font-sans antialiased">
+        {installHelpModal}
         <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-8 shadow-2xl space-y-6">
           <div className="text-center space-y-2">
             <div className="h-12 w-12 rounded-2xl bg-gradient-to-tr from-emerald-600 to-lime-500 flex items-center justify-center shadow-lg shadow-emerald-500/20 mx-auto text-white">
@@ -1245,6 +1334,15 @@ export default function App() {
             >
               🚀 Quick Offline Demo Mode
             </button>
+            {canOfferInstall && (
+              <button
+                type="button"
+                onClick={handleInstallClick}
+                className="block mx-auto mt-3 text-xs text-emerald-400 hover:text-emerald-300 font-bold transition-all"
+              >
+                📲 Install CreaseCraft on this device
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1309,6 +1407,15 @@ export default function App() {
               <IconPlus /> Create / Join Club
             </button>
 
+            {canOfferInstall && (
+              <button
+                onClick={handleInstallClick}
+                className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all text-xs shadow"
+              >
+                📲 Install App
+              </button>
+            )}
+
             <button
               onClick={requestPushNotifications}
               className="bg-slate-950 hover:bg-slate-800 text-indigo-400 border border-slate-800 font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all text-xs shadow"
@@ -1332,6 +1439,8 @@ export default function App() {
 
         </div>
       </header>
+
+      {installHelpModal}
 
       {notification && (
         <div className="fixed bottom-6 right-6 z-50">

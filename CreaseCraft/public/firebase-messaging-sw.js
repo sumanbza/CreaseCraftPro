@@ -14,3 +14,17 @@ firebase.initializeApp({
 });
 
 firebase.messaging();
+
+// Tapping a notification opens the app (or focuses it if it's already open).
+// Firebase Messaging only handles the click itself when the message carries a
+// link, so this covers announcements sent without one.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
+      const appWindow = windows.find((w) => new URL(w.url).origin === self.location.origin);
+      if (appWindow) return appWindow.focus();
+      return self.clients.openWindow('/');
+    })
+  );
+});
