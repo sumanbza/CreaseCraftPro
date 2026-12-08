@@ -89,9 +89,15 @@ export function summariseAttendance(clubMemberships, records, pollResponses, opt
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// A member's own attendance in one club: { marked, present, percent }.
-export function ownAttendance(records, userId, clubId) {
-  const mine = records.filter(r => r.userId === userId && r.clubId === clubId);
+// A member's own attendance in one club, optionally limited to a period
+// (from/to 'YYYY-MM-DD', using session dates from planDates when available):
+// { marked, present, percent }.
+export function ownAttendance(records, userId, clubId, { from = '', to = '', planDates } = {}) {
+  const mine = records.filter(r => {
+    if (r.userId !== userId || r.clubId !== clubId) return false;
+    const d = recordDate(r, planDates);
+    return (!from || d >= from) && (!to || d <= to);
+  });
   const present = mine.filter(r => r.status === 'PRESENT').length;
   return { marked: mine.length, present, percent: mine.length ? Math.round((present / mine.length) * 100) : null };
 }
