@@ -171,8 +171,10 @@ service cloud.firestore {
       }
       function validRecord() {
         let d = request.resource.data;
-        return d.keys().hasOnly(['clubId', 'planId', 'userId', 'status', 'sessionDate', 'markedBy', 'markedAt'])
+        return d.keys().hasOnly(['clubId', 'planId', 'userId', 'status', 'sessionDate', 'markedBy', 'markedAt', 'squadIds', 'userName'])
           && d.clubId is string && d.planId is string && d.userId is string
+          // Snapshot of the player's squads and name when marked (keeps past seasons accurate).
+          && d.get('squadIds', []) is list && d.get('userName', '') is string
           && recordId == d.planId + '_' + d.userId
           && d.status in ['PRESENT', 'ABSENT']
           && d.markedBy == uid();

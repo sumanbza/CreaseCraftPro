@@ -20,6 +20,8 @@ import { getMyPartOfPlan } from './lib/planVisibility';
 import { attendanceId, ownAttendance } from './lib/attendance';
 import AttendanceRegister from './components/AttendanceRegister';
 import AttendanceSummary from './components/AttendanceSummary';
+import ClubSeasons from './components/ClubSeasons';
+import { defaultSeason, seasonForDate, sortSeasons, inRange } from './lib/seasons';
 import { 
   createUserWithEmailAndPassword, 
   signInWithEmailAndPassword, 
@@ -162,6 +164,9 @@ export default function App() {
   // Unified Training Hub Filtering & Pagination State
   const [trainingFeedPage, setTrainingFeedPage] = useState(1);
   const [clubPlansPage, setClubPlansPage] = useState(1);
+  // Club Training Planner season filter: 'DEFAULT' (current season, else all),
+  // 'season:<id>', 'ALL', or 'NONE' (sessions outside every season).
+  const [plannerSeason, setPlannerSeason] = useState('DEFAULT');
   const [unifiedDateJump, setUnifiedDateJump] = useState('');
   const [trainingFilterType, setTrainingFilterType] = useState('ALL');
   const [expandedUnifiedSessionIds, setExpandedUnifiedSessionIds] = useState({});
@@ -719,13 +724,33 @@ export default function App() {
   }, [unifiedTrainingFeed, trainingFeedPage]);
 
   // Paginated Club Training Plans for Club Workspace
-  const clubWorkspacePlans = useMemo(() => {
+  const allClubPlans = useMemo(() => {
     // Newest session date first; same-day plans by most recently created.
     return zonePlans
       .filter(p => p.clubId === activeClubId)
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))
         || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   }, [zonePlans, activeClubId]);
+
+  const clubSeasons = useMemo(() => sortSeasons(currentClub.seasons), [currentClub]);
+  const effectivePlannerSeason = useMemo(() => {
+    const valid = plannerSeason === 'ALL' || plannerSeason === 'NONE'
+      || clubSeasons.some(s => `season:${s.id}` === plannerSeason);
+    if (valid) return plannerSeason;
+    const d = defaultSeason(clubSeasons, todayFormatted);
+    return d ? `season:${d.id}` : 'ALL';
+  }, [plannerSeason, clubSeasons, todayFormatted]);
+
+  const clubWorkspacePlans = useMemo(() => {
+    if (effectivePlannerSeason === 'ALL') return allClubPlans;
+    if (effectivePlannerSeason === 'NONE') return allClubPlans.filter(p => !seasonForDate(clubSeasons, p.date));
+    const season = clubSeasons.find(s => `season:${s.id}` === effectivePlannerSeason);
+    return allClubPlans.filter(p => inRange(p.date, season.startDate, season.endDate));
+  }, [allClubPlans, clubSeasons, effectivePlannerSeason]);
+
+  // Session dates by plan id, so attendance counts in the season of the
+  // session's current date even if it was moved after marking.
+  const planDates = useMemo(() => new Map(zonePlans.map(p => [p.id, p.date])), [zonePlans]);
 
   const paginatedClubWorkspacePlans = useMemo(() => {
     const start = (clubPlansPage - 1) * ITEMS_PER_PAGE;
@@ -812,21 +837,42 @@ export default function App() {
   };
 
   // ---- Session attendance (coach's register) -------------------------------
-  const attendanceDoc = (plan, userId, status) => ({
-    clubId: plan.clubId,
-    planId: plan.id,
-    userId,
-    status,
-    sessionDate: plan.date || '',
-    markedBy: signedInUid,
-    markedAt: new Date().toISOString(),
-  });
+  // Each mark also saves the player's squads and name at the time, so past
+  // seasons stay accurate after players move squads or leave the club.
+  const attendanceDoc = (plan, userId, status, withSnapshot = true) => {
+    const member = memberships.find(m => m.clubId === plan.clubId && m.userId === userId);
+    const record = {
+      clubId: plan.clubId,
+      planId: plan.id,
+      userId,
+      status,
+      sessionDate: plan.date || '',
+      markedBy: signedInUid,
+      markedAt: new Date().toISOString(),
+    };
+    if (withSnapshot) {
+      record.squadIds = (Array.isArray(member?.squadIds) ? member.squadIds : [member?.squadIds]).filter(Boolean);
+      record.userName = member?.userName || '';
+    }
+    return record;
+  };
+
+  // Writes with the squad/name snapshot; if the database rules don't allow those
+  // fields yet (rules not redeployed), saves the mark without them.
+  const writeAttendance = async (write) => {
+    try {
+      await write(true);
+    } catch (err) {
+      if (err?.code !== 'permission-denied') throw err;
+      await write(false);
+    }
+  };
 
   // status null clears the mark.
   const markAttendance = async (plan, userId, status) => {
     const ref = doc(db, 'attendance', attendanceId(plan.id, userId));
     try {
-      if (status) await setDoc(ref, attendanceDoc(plan, userId, status));
+      if (status) await writeAttendance(snap => setDoc(ref, attendanceDoc(plan, userId, status, snap)));
       else await deleteDoc(ref);
     } catch (err) {
       console.error('Error saving attendance:', err);
@@ -836,9 +882,11 @@ export default function App() {
 
   const fillAttendanceFromPoll = async (plan, entries) => {
     try {
-      const batch = writeBatch(db);
-      entries.forEach(({ userId, status }) => batch.set(doc(db, 'attendance', attendanceId(plan.id, userId)), attendanceDoc(plan, userId, status)));
-      await batch.commit();
+      await writeAttendance(snap => {
+        const batch = writeBatch(db);
+        entries.forEach(({ userId, status }) => batch.set(doc(db, 'attendance', attendanceId(plan.id, userId)), attendanceDoc(plan, userId, status, snap)));
+        return batch.commit();
+      });
       triggerNotify(`Marked ${entries.length} player${entries.length === 1 ? '' : 's'} from the poll ✓`, 'success');
     } catch (err) {
       console.error('Error filling attendance:', err);
@@ -2362,13 +2410,39 @@ export default function App() {
                 records={attendanceRecords.filter(r => r.clubId === activeClubId)}
                 pollResponses={pollResponses.filter(pr => pr.clubId === activeClubId)}
                 squads={currentClub.squads || []}
+                seasons={clubSeasons}
+                planDates={planDates}
+                today={todayFormatted}
               />
+            )}
+
+            {clubSeasons.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                <label className="flex items-center gap-2">
+                  Season:
+                  <select
+                    aria-label="Planner season"
+                    value={effectivePlannerSeason}
+                    onChange={(e) => { setPlannerSeason(e.target.value); setClubPlansPage(1); }}
+                    className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+                  >
+                    {clubSeasons.map(s => <option key={s.id} value={`season:${s.id}`}>{s.name}</option>)}
+                    <option value="ALL">All sessions</option>
+                    <option value="NONE">Not in any season</option>
+                  </select>
+                </label>
+                <span data-testid="planner-season-count">
+                  {clubWorkspacePlans.length} of {allClubPlans.length} session{allClubPlans.length === 1 ? '' : 's'}
+                </span>
+              </div>
             )}
 
             <div className="space-y-4">
               {clubWorkspacePlans.length === 0 ? (
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-400">
-                  No club training plans published yet for {currentClub.name}. Click the button above to create your first session!
+                  {allClubPlans.length === 0
+                    ? `No club training plans published yet for ${currentClub.name}. Click the button above to create your first session!`
+                    : 'No sessions in this season. Choose another season above, or "All sessions".'}
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -2902,6 +2976,24 @@ export default function App() {
                 </div>
 
               </div>
+            )}
+
+            {can('manage_club_settings') && (
+              <ClubSeasons
+                seasons={clubSeasons}
+                plans={allClubPlans}
+                today={todayFormatted}
+                onSave={async (next) => {
+                  try {
+                    await updateDoc(doc(db, 'clubs', activeClubId), { seasons: next });
+                    triggerNotify('Club seasons saved ✓', 'success');
+                  } catch (err) {
+                    console.error('Error saving seasons:', err);
+                    triggerNotify("Couldn't save seasons. Please try again.", 'info');
+                    throw err;
+                  }
+                }}
+              />
             )}
 
             {/* SQUAD & ROSTER MANAGEMENT */}
