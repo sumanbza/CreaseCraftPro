@@ -1751,15 +1751,27 @@ export default function App() {
                   Manage your personal workouts and view assigned club training sessions in one unified feed.
                 </p>
                 {(() => {
+                  // Per club: the current season (or the most recent one in the
+                  // off-season); all time if the club has no seasons.
                   const stats = userMemberships
-                    .map(m => ({ club: clubs.find(c => c.id === m.clubId), ...ownAttendance(attendanceRecords, currentHuman.uid, m.clubId) }))
-                    .filter(x => x.club && x.marked > 0);
+                    .map(m => {
+                      const club = clubs.find(c => c.id === m.clubId);
+                      if (!club) return null;
+                      const season = defaultSeason(club.seasons, todayFormatted);
+                      const period = season ? { from: season.startDate, to: season.endDate, planDates } : { planDates };
+                      const everMarked = ownAttendance(attendanceRecords, currentHuman.uid, club.id, { planDates }).marked;
+                      return { club, season, everMarked, ...ownAttendance(attendanceRecords, currentHuman.uid, club.id, period) };
+                    })
+                    .filter(x => x && x.everMarked > 0);
                   if (stats.length === 0) return null;
                   return (
                     <div className="flex flex-wrap gap-2 mt-2">
                       {stats.map(x => (
-                        <span key={x.club.id} className="text-[11px] font-bold text-sky-200 bg-sky-500/10 border border-sky-500/30 px-2.5 py-1 rounded-lg">
-                          {x.club.abbreviation || x.club.name} attendance: {x.percent}% ({x.present} of {x.marked} sessions)
+                        <span key={x.club.id} data-testid={`own-attendance-${x.club.abbreviation || x.club.name}`} className="text-[11px] font-bold text-sky-200 bg-sky-500/10 border border-sky-500/30 px-2.5 py-1 rounded-lg">
+                          {x.club.abbreviation || x.club.name}{x.season ? ` · ${x.season.name}` : ''} attendance:{' '}
+                          {x.marked > 0
+                            ? `${x.percent}% (${x.present} of ${x.marked} session${x.marked === 1 ? '' : 's'})`
+                            : 'no sessions recorded yet'}
                         </span>
                       ))}
                     </div>
