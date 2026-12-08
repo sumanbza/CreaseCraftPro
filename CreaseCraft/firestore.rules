@@ -161,6 +161,36 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.userId == uid();
     }
 
+    // ---------------------------------------------------- session attendance
+    // attendance/{planId}_{userId}: what actually happened at a club session,
+    // recorded by members with mark_attendance. Separate from poll_responses,
+    // which keep the player's own RSVP. Players can read only their own.
+    match /attendance/{recordId} {
+      function planIn(clubId, planId) {
+        return get(/databases/$(database)/documents/zone_plans/$(planId)).data.clubId == clubId;
+      }
+      function validRecord() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['clubId', 'planId', 'userId', 'status', 'sessionDate', 'markedBy', 'markedAt'])
+          && d.clubId is string && d.planId is string && d.userId is string
+          && recordId == d.planId + '_' + d.userId
+          && d.status in ['PRESENT', 'ABSENT']
+          && d.markedBy == uid();
+      }
+
+      allow read: if signedIn() && (
+           resource.data.userId == uid()
+        || hasCap(resource.data.clubId, 'mark_attendance')
+      );
+      allow create: if validRecord()
+        && hasCap(request.resource.data.clubId, 'mark_attendance')
+        && planIn(request.resource.data.clubId, request.resource.data.planId);
+      allow update: if validRecord()
+        && unchanged('clubId') && unchanged('planId') && unchanged('userId')
+        && hasCap(resource.data.clubId, 'mark_attendance');
+      allow delete: if hasCap(resource.data.clubId, 'mark_attendance');
+    }
+
     // -------------------------------------------------------- workload logs
     match /logs/{logId} {
       allow read: if signedIn() && (

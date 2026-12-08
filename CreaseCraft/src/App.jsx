@@ -17,6 +17,9 @@ import {
 import { useLiveQueries } from './hooks/useLiveQueries';
 import { computeCapabilities, sameCaps, membershipId, JOIN_CAPS, hasCap, hasAnyCap, CLUB_VIEW_CAPS, PLANNER_CAPS, ROSTER_TAB_CAPS } from './lib/capabilities';
 import { getMyPartOfPlan } from './lib/planVisibility';
+import { attendanceId, ownAttendance } from './lib/attendance';
+import AttendanceRegister from './components/AttendanceRegister';
+import AttendanceSummary from './components/AttendanceSummary';
 import { 
   createUserWithEmailAndPassword, 
   signInWithEmailAndPassword, 
@@ -41,6 +44,7 @@ const MASTER_CAPABILITIES_CATALOGUE = [
   { key: 'view_full_schedule', label: 'View Full Club Training Schedule', category: 'Planner & Allocator' },
   { key: 'view_squad_schedule', label: 'View Assigned Squad Schedule & Polls', category: 'Planner & Allocator' },
   { key: 'view_poll_results', label: 'View Live Attendance Poll Results', category: 'Planner & Allocator' },
+  { key: 'mark_attendance', label: 'Mark Session Attendance & View Attendance Summary', category: 'Planner & Allocator' },
   { key: 'broadcast_announcements', label: 'Broadcast Club & Squad Announcements', category: 'Communication' },
   { key: 'view_squad_health_matrix', label: 'View Squad Health & ACWR Matrix', category: 'Medical & Workload' },
   { key: 'log_own_workload', label: 'Verify & Log Personal Workload', category: 'Medical & Workload' }
@@ -313,6 +317,7 @@ export default function App() {
     { key: `myMemberships:${signedInUid}`, collection: 'memberships', ref: query(collection(db, 'memberships'), where('userId', '==', signedInUid)) },
     { key: `myLogs:${signedInUid}`, collection: 'logs', ref: query(collection(db, 'logs'), where('userId', '==', signedInUid)) },
     { key: `myPersonalPlans:${signedInUid}`, collection: 'personal_plans', ref: query(collection(db, 'personal_plans'), where('userId', '==', signedInUid)) },
+    { key: `myAttendance:${signedInUid}`, collection: 'attendance', ref: query(collection(db, 'attendance'), where('userId', '==', signedInUid)) },
   ]);
 
   const myMembershipDocs = ownData.memberships || EMPTY_LIST;
@@ -335,6 +340,10 @@ export default function App() {
     if (caps.includes('*') || caps.includes('view_squad_health_matrix')) {
       clubSpecs.push({ key: `clubLogs:${clubId}`, collection: 'logs', ref: byClub('logs') });
     }
+    // The club's attendance registers: only for members who mark attendance.
+    if (caps.includes('*') || caps.includes('mark_attendance')) {
+      clubSpecs.push({ key: `clubAttendance:${clubId}`, collection: 'attendance', ref: byClub('attendance') });
+    }
   }
   const clubData = useLiveQueries(clubSpecs);
 
@@ -345,6 +354,7 @@ export default function App() {
   const zonePlans = clubData.zone_plans || EMPTY_LIST;
   const pollResponses = clubData.poll_responses || EMPTY_LIST;
   const announcements = clubData.announcements || EMPTY_LIST;
+  const attendanceRecords = useMemo(() => mergeById(ownData.attendance, clubData.attendance), [ownData.attendance, clubData.attendance]);
 
   // Other members' user documents (email, push token) are private, so names and
   // disciplines shown on rosters come from fields copied onto each membership.
@@ -614,7 +624,6 @@ export default function App() {
       lastAllowedClubRef.current = activeClubId;
     } else if (lastAllowedClubRef.current === activeClubId) {
       lastAllowedClubRef.current = null;
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-off reset after losing access
       setActiveClubId('club-personal');
       setActiveTab('personal-planner');
     }
@@ -802,6 +811,41 @@ export default function App() {
       });
   };
 
+  // ---- Session attendance (coach's register) -------------------------------
+  const attendanceDoc = (plan, userId, status) => ({
+    clubId: plan.clubId,
+    planId: plan.id,
+    userId,
+    status,
+    sessionDate: plan.date || '',
+    markedBy: signedInUid,
+    markedAt: new Date().toISOString(),
+  });
+
+  // status null clears the mark.
+  const markAttendance = async (plan, userId, status) => {
+    const ref = doc(db, 'attendance', attendanceId(plan.id, userId));
+    try {
+      if (status) await setDoc(ref, attendanceDoc(plan, userId, status));
+      else await deleteDoc(ref);
+    } catch (err) {
+      console.error('Error saving attendance:', err);
+      triggerNotify("Couldn't save attendance. Check your connection and try again.", 'info');
+    }
+  };
+
+  const fillAttendanceFromPoll = async (plan, entries) => {
+    try {
+      const batch = writeBatch(db);
+      entries.forEach(({ userId, status }) => batch.set(doc(db, 'attendance', attendanceId(plan.id, userId)), attendanceDoc(plan, userId, status)));
+      await batch.commit();
+      triggerNotify(`Marked ${entries.length} player${entries.length === 1 ? '' : 's'} from the poll ✓`, 'success');
+    } catch (err) {
+      console.error('Error filling attendance:', err);
+      triggerNotify("Couldn't save attendance. Check your connection and try again.", 'info');
+    }
+  };
+
   const handleCreateClub = async (e) => {
     e.preventDefault();
     if (!newClubName.trim() || !newClubCode.trim() || !newClubAbbr.trim()) return;
@@ -815,7 +859,7 @@ export default function App() {
       const defaultRoles = [
         { name: 'Admin', capabilities: ['*'] },
         { name: 'Player', capabilities: ['view_squad_schedule', 'log_own_workload'] },
-        { name: 'Head Coach', capabilities: ['manage_squads', 'manage_roster', 'create_zone_plans', 'edit_zone_plans', 'view_full_schedule', 'view_squad_health_matrix', 'view_poll_results', 'broadcast_announcements'] }
+        { name: 'Head Coach', capabilities: ['manage_squads', 'manage_roster', 'create_zone_plans', 'edit_zone_plans', 'view_full_schedule', 'view_squad_health_matrix', 'view_poll_results', 'mark_attendance', 'broadcast_announcements'] }
       ];
 
       // The invite code is reserved in club_codes/{CODE}; the rules only allow
@@ -1658,6 +1702,21 @@ export default function App() {
                 <p className="text-xs text-slate-400 mt-1">
                   Manage your personal workouts and view assigned club training sessions in one unified feed.
                 </p>
+                {(() => {
+                  const stats = userMemberships
+                    .map(m => ({ club: clubs.find(c => c.id === m.clubId), ...ownAttendance(attendanceRecords, currentHuman.uid, m.clubId) }))
+                    .filter(x => x.club && x.marked > 0);
+                  if (stats.length === 0) return null;
+                  return (
+                    <div className="flex flex-wrap gap-2 mt-2">
+                      {stats.map(x => (
+                        <span key={x.club.id} className="text-[11px] font-bold text-sky-200 bg-sky-500/10 border border-sky-500/30 px-2.5 py-1 rounded-lg">
+                          {x.club.abbreviation || x.club.name} attendance: {x.percent}% ({x.present} of {x.marked} sessions)
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
               <button
                 onClick={() => handleOpenPersonalPlanModal()}
@@ -1949,6 +2008,18 @@ export default function App() {
                               ) : (
                                 <>
                                   {/* CLUB SESSION DETAILS */}
+                                  {item.date <= todayFormatted && (() => {
+                                    const myRecord = attendanceRecords.find(r => r.planId === item.id && r.userId === currentHuman.uid);
+                                    return (
+                                      <div className={`text-xs font-bold px-3 py-2 rounded-xl border ${
+                                        myRecord?.status === 'PRESENT' ? 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10'
+                                          : myRecord?.status === 'ABSENT' ? 'text-rose-300 border-rose-500/30 bg-rose-500/10'
+                                          : 'text-slate-400 border-slate-800 bg-slate-950'
+                                      }`}>
+                                        Your attendance: {myRecord?.status === 'PRESENT' ? '✓ Present' : myRecord?.status === 'ABSENT' ? '✕ Absent' : 'Not recorded yet'}
+                                      </div>
+                                    );
+                                  })()}
                                   {item.pollEnabled !== false && (
                                     <div className="bg-slate-950 p-4 rounded-xl border border-emerald-500/30 space-y-3">
                                       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
@@ -2285,6 +2356,15 @@ export default function App() {
               )}
             </div>
 
+            {can('mark_attendance') && (
+              <AttendanceSummary
+                clubMemberships={memberships.filter(m => m.clubId === activeClubId)}
+                records={attendanceRecords.filter(r => r.clubId === activeClubId)}
+                pollResponses={pollResponses.filter(pr => pr.clubId === activeClubId)}
+                squads={currentClub.squads || []}
+              />
+            )}
+
             <div className="space-y-4">
               {clubWorkspacePlans.length === 0 ? (
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-400">
@@ -2398,6 +2478,18 @@ export default function App() {
                                 </button>
                               )}
                             </div>
+
+                            {can('mark_attendance') && (
+                              <AttendanceRegister
+                                plan={plan}
+                                clubMemberships={memberships.filter(m => m.clubId === plan.clubId)}
+                                pollResponses={sessionPollResponses}
+                                records={attendanceRecords.filter(r => r.planId === plan.id)}
+                                isOpen={plan.date <= todayFormatted}
+                                onMark={(userId, status) => markAttendance(plan, userId, status)}
+                                onFill={(entries) => fillAttendanceFromPoll(plan, entries)}
+                              />
+                            )}
 
                             {plan.pollEnabled !== false && can('view_poll_results') && (
                               <div className="bg-slate-950 p-4 rounded-xl border border-emerald-500/30 space-y-3">
