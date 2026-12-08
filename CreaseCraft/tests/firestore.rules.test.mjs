@@ -98,6 +98,26 @@ await no('admin cannot change someone else\'s answer', updateDoc(doc(A, `poll_re
 await no('outsider cannot answer poll', addDoc(collection(C, 'poll_responses'), { clubId: cid, planId: plan.id, userId: 'carol', status: 'ATTENDING' }));
 await ok('member reads poll answers', getDocs(byClub(B, 'poll_responses', cid)));
 
+// attendance: marked by mark_attendance holders, players read only their own
+const att = (db, userId, extra = {}) => setDoc(doc(db, `attendance/${plan.id}_${userId}`), {
+  clubId: cid, planId: plan.id, userId, status: 'PRESENT', sessionDate: '2026-11-20', markedBy: extra.markedBy || 'alice', markedAt: 'x', ...extra,
+});
+await ok('admin marks a player present', att(A, 'bob'));
+await ok('admin changes it to absent', att(A, 'bob', { status: 'ABSENT' }));
+await ok('player reads own attendance', getDoc(doc(B, `attendance/${plan.id}_bob`)));
+await ok('player queries own attendance', getDocs(query(collection(B, 'attendance'), where('userId', '==', 'bob'))));
+await no("player can't read the club's attendance", getDocs(byClub(B, 'attendance', cid)));
+await no("player can't mark their own attendance", setDoc(doc(B, `attendance/${plan.id}_bob`), { clubId: cid, planId: plan.id, userId: 'bob', status: 'PRESENT', sessionDate: 'x', markedBy: 'bob', markedAt: 'x' }));
+await no('roster manager without Mark Attendance cannot mark', setDoc(doc(M, `attendance/${plan.id}_pete`), { clubId: cid, planId: plan.id, userId: 'pete', status: 'PRESENT', sessionDate: 'x', markedBy: 'mgr', markedAt: 'x' }));
+await no('only Present/Absent allowed', att(A, 'pete', { status: 'LATE' }));
+await no('record id must be plan_user', setDoc(doc(A, `attendance/whatever`), { clubId: cid, planId: plan.id, userId: 'pete', status: 'PRESENT', sessionDate: 'x', markedBy: 'alice', markedAt: 'x' }));
+await no("can't record as someone else (markedBy)", att(A, 'pete', { markedBy: 'mgr' }));
+await no("can't move a record to another player", updateDoc(doc(A, `attendance/${plan.id}_bob`), { userId: 'pete' }));
+await env.withSecurityRulesDisabled(async ctx => { await setDoc(doc(ctx.firestore(), 'zone_plans/otherClubPlan'), { clubId: 'other-club', title: 'x' }); });
+await no("can't mark attendance against another club's plan", setDoc(doc(A, `attendance/otherClubPlan_bob`), { clubId: cid, planId: 'otherClubPlan', userId: 'bob', status: 'PRESENT', sessionDate: 'x', markedBy: 'alice', markedAt: 'x' }));
+await ok('admin reads the club register', getDocs(byClub(A, 'attendance', cid)));
+await ok('admin clears a mark', deleteDoc(doc(A, `attendance/${plan.id}_bob`)));
+
 // personal plans
 const pp = await addDoc(collection(B, 'personal_plans'), { userId: 'bob', title: 'mine' });
 await ok('owner reads personal plans', getDocs(query(collection(B, 'personal_plans'), where('userId', '==', 'bob'))));
