@@ -115,6 +115,9 @@ await no("can't record as someone else (markedBy)", att(A, 'pete', { markedBy: '
 await no("can't move a record to another player", updateDoc(doc(A, `attendance/${plan.id}_bob`), { userId: 'pete' }));
 await env.withSecurityRulesDisabled(async ctx => { await setDoc(doc(ctx.firestore(), 'zone_plans/otherClubPlan'), { clubId: 'other-club', title: 'x' }); });
 await no("can't mark attendance against another club's plan", setDoc(doc(A, `attendance/otherClubPlan_bob`), { clubId: cid, planId: 'otherClubPlan', userId: 'bob', status: 'PRESENT', sessionDate: 'x', markedBy: 'alice', markedAt: 'x' }));
+await ok('mark can save the squads and name at the time', att(A, 'pete', { squadIds: ['s'], userName: 'Pete' }));
+await no('squads snapshot must be a list', att(A, 'pete', { squadIds: 's' }));
+await no('name snapshot must be text', att(A, 'pete', { userName: 42 }));
 await ok('admin reads the club register', getDocs(byClub(A, 'attendance', cid)));
 await ok('admin clears a mark', deleteDoc(doc(A, `attendance/${plan.id}_bob`)));
 

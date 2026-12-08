@@ -34,10 +34,11 @@ export const hasCap = (caps, key) =>
 // Capabilities that open the club's management view ("Managing:" menu).
 // The two player capabilities (JOIN_CAPS) only affect the Personal view.
 export const PLANNER_CAPS = ['create_zone_plans', 'edit_zone_plans', 'view_full_schedule', 'view_poll_results', 'mark_attendance'];
-export const ROSTER_TAB_CAPS = ['manage_roster', 'manage_squads', 'configure_roles'];
+// The Club Roster tab also holds club settings such as seasons.
+export const ROSTER_TAB_CAPS = ['manage_roster', 'manage_squads', 'configure_roles', 'manage_club_settings'];
 export const CLUB_VIEW_CAPS = [
   ...PLANNER_CAPS, ...ROSTER_TAB_CAPS,
-  'manage_club_settings', 'broadcast_announcements', 'view_squad_health_matrix',
+  'broadcast_announcements', 'view_squad_health_matrix',
 ];
 export const hasAnyCap = (caps, keys) => keys.some(k => hasCap(caps, k));
 

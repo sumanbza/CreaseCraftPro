@@ -39,21 +39,45 @@ export function unmatchedLaneNames(plan, clubMemberships) {
 export const statusFromPoll = (pollStatus) =>
   pollStatus === 'ATTENDING' ? 'PRESENT' : pollStatus === 'DECLINED' ? 'ABSENT' : null;
 
-// One row per club member: sessions marked, present, absent, attendance %,
-// and no-shows (answered Attending in the poll but marked Absent).
-export function summariseAttendance(clubMemberships, records, pollResponses) {
+// The date a record counts for: the session's current date (if the plan still
+// exists and was moved), else the date saved when it was marked.
+export const recordDate = (record, planDates) => planDates?.get(record.planId) || record.sessionDate || '';
+
+// One row per player for a period: sessions marked, present, absent,
+// attendance % and no-shows (answered Attending in the poll but marked Absent).
+// Squads come from what was saved with each mark (squads at the time), falling
+// back to the member's current squads for older marks. Players who have since
+// left the club still appear if they were marked in the period.
+//
+// options: { from, to ('YYYY-MM-DD' or empty), squadFilter ('ALL' | squadId), planDates: Map(planId -> date) }
+export function summariseAttendance(clubMemberships, records, pollResponses, options = {}) {
+  const { from = '', to = '', squadFilter = 'ALL', planDates } = options;
   const pollByKey = new Map(pollResponses.map(p => [attendanceId(p.planId, p.userId), p.status]));
-  return clubMemberships
-    .map(m => {
-      const mine = records.filter(r => r.userId === m.userId);
+  const inPeriod = records.filter(r => {
+    const d = recordDate(r, planDates);
+    return (!from || d >= from) && (!to || d <= to);
+  });
+  const memberBy = new Map(clubMemberships.map(m => [m.userId, m]));
+  const userIds = new Set([...memberBy.keys(), ...inPeriod.map(r => r.userId)]);
+
+  return [...userIds]
+    .map(userId => {
+      const member = memberBy.get(userId);
+      const mine = inPeriod.filter(r => r.userId === userId);
+      const snapshots = mine.filter(r => Array.isArray(r.squadIds));
+      const squadIds = snapshots.length
+        ? [...new Set(snapshots.flatMap(r => r.squadIds))]
+        : squadsOf(member);
       const present = mine.filter(r => r.status === 'PRESENT').length;
       const absent = mine.filter(r => r.status === 'ABSENT').length;
       const noShows = mine.filter(r => r.status === 'ABSENT' && pollByKey.get(attendanceId(r.planId, r.userId)) === 'ATTENDING').length;
       const marked = present + absent;
+      const savedName = [...mine].reverse().find(r => r.userName)?.userName;
       return {
-        userId: m.userId,
-        name: m.userName || 'Member',
-        squadIds: squadsOf(m),
+        userId,
+        name: member?.userName || savedName || 'Former member',
+        isMember: !!member,
+        squadIds,
         marked,
         present,
         absent,
@@ -61,6 +85,7 @@ export function summariseAttendance(clubMemberships, records, pollResponses) {
         percent: marked ? Math.round((present / marked) * 100) : null,
       };
     })
+    .filter(r => squadFilter === 'ALL' || r.squadIds.includes(squadFilter))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
