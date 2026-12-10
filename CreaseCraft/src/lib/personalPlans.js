@@ -150,3 +150,70 @@ export function oneWeekLater(iso) {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d + 7)).toISOString().slice(0, 10);
 }
+
+// ---- Repeat sessions ---------------------------------------------------------
+export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+export const MAX_REPEAT_WEEKS = 12;
+export const MAX_SERIES = 40;
+
+// 0 = Monday … 6 = Sunday, for a 'YYYY-MM-DD' calendar date.
+export function weekdayIndex(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return (new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7;
+}
+
+const addDaysIso = (iso, n) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+};
+
+// Dates for a weekly repeat: the chosen weekdays, starting from `startDate`
+// (never before it), for `weeks` weeks counted from the start date's week.
+export function repeatDates(startDate, weekdays, weeks) {
+  if (!startDate || !weekdays?.length || weeks < 1) return [startDate].filter(Boolean);
+  const monday = addDaysIso(startDate, -weekdayIndex(startDate));
+  const dates = [];
+  for (let w = 0; w < weeks; w++) {
+    for (const wd of [...weekdays].sort((a, b) => a - b)) {
+      const d = addDaysIso(monday, w * 7 + wd);
+      if (d >= startDate) dates.push(d);
+    }
+  }
+  return dates.slice(0, MAX_SERIES);
+}
+
+// ---- My templates (users/{uid}.sessionTemplates) ---------------------------------
+export const MAX_MY_TEMPLATES = 20;
+
+export function templateFromForm(name, p) {
+  return {
+    id: `tpl-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    name: name.trim().slice(0, 40),
+    title: (p.title || '').trim(),
+    startTime: p.startTime || '',
+    endTime: p.endTime || '',
+    balls: numberOr(p.balls, 0),
+    rpe: numberOr(p.rpe, 6),
+    notes: (p.notes || '').trim(),
+    activities: (p.activities || []).map(a => a.trim()).filter(Boolean),
+  };
+}
+
+// ---- Reminders -------------------------------------------------------------------
+export const REMINDER_OPTIONS = [
+  { value: 0, label: 'No reminder' },
+  { value: 30, label: '30 minutes before' },
+  { value: 60, label: '1 hour before' },
+  { value: 120, label: '2 hours before' },
+  { value: 1440, label: 'The day before (same time)' },
+];
+
+// When to send the reminder, as an ISO timestamp, from the session's local
+// date and start time on this device. null when no reminder is wanted.
+export function reminderAtFor(date, startTime, minutesBefore) {
+  if (!minutesBefore || !date || !startTime) return null;
+  const [y, m, d] = date.split('-').map(Number);
+  const [hh, mm] = startTime.split(':').map(Number);
+  const start = new Date(y, m - 1, d, hh, mm, 0, 0); // local time
+  return new Date(start.getTime() - minutesBefore * 60000).toISOString();
+}

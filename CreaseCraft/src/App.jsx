@@ -30,7 +30,7 @@ import WorkloadTrend from './components/WorkloadTrend';
 import DrillsChecklist from './components/DrillsChecklist';
 import { weekStartMonday, toggleDrill } from './lib/drills';
 import PersonalSessionModal from './components/PersonalSessionModal';
-import { numberOr, oneWeekLater } from './lib/personalPlans';
+import { numberOr, oneWeekLater, reminderAtFor } from './lib/personalPlans';
 import { defaultSeason, seasonForDate, sortSeasons, inRange } from './lib/seasons';
 import { 
   createUserWithEmailAndPassword, 
@@ -63,6 +63,9 @@ const MASTER_CAPABILITIES_CATALOGUE = [
 ];
 
 const EMPTY_LIST = [];
+
+// Unique-enough ids for squads, series and similar client-made ids.
+const newId = (prefix) => `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 // Installed as an app (home screen / desktop) rather than open in a browser tab.
 const isRunningInstalled = () =>
@@ -204,6 +207,8 @@ export default function App() {
 
   // Personal session form: null (closed) or { plan } (plan null = new session)
   const [personalEditor, setPersonalEditor] = useState(null);
+  // Deleting a session that belongs to a weekly series: { plan } while asking.
+  const [seriesDelete, setSeriesDelete] = useState(null);
 
   // Zone Allocator Form State
   const [newNetLanes, setNewNetLanes] = useState([
@@ -991,7 +996,7 @@ export default function App() {
     const activeUid = currentHuman.uid || auth.currentUser?.uid;
 
     try {
-      const defaultSquadId = 'squad-1-' + Date.now();
+      const defaultSquadId = newId('squad-1');
       const defaultRoles = [
         { name: 'Admin', capabilities: ['*'] },
         { name: 'Player', capabilities: ['view_squad_schedule', 'log_own_workload'] },
@@ -1016,7 +1021,7 @@ export default function App() {
         customRoles: defaultRoles,
         squads: [
           { id: defaultSquadId, name: '1st XI Senior' },
-          { id: 'squad-2-' + Date.now(), name: '2nd XI Reserves' }
+          { id: newId('squad-2'), name: '2nd XI Reserves' }
         ],
         createdBy: activeUid,
         createdAt: nowISO
@@ -1195,19 +1200,43 @@ export default function App() {
   };
 
   // Throws on failure so the form stays open with a message.
-  const savePersonalPlan = async (fields) => {
+  // `dates` has more than one entry for a weekly repeat (saved all-or-nothing).
+  const savePersonalPlan = async (fields, { dates } = {}) => {
     const uid = signedInUid;
     if (!uid) throw new Error('Not signed in');
+    const nowISO = new Date().toISOString();
+    const withReminder = (date) => ({
+      ...fields,
+      date,
+      reminderAt: reminderAtFor(date, fields.startTime, fields.reminderMinutes),
+      reminderSent: false,
+    });
     const editing = personalEditor?.plan;
     if (editing) {
-      await updateDoc(doc(db, 'personal_plans', editing.id), { ...fields, updatedAt: new Date().toISOString() });
+      await updateDoc(doc(db, 'personal_plans', editing.id), { ...withReminder(fields.date), updatedAt: nowISO });
       triggerNotify('Session updated ✓', 'success');
+    } else if (dates && dates.length > 1) {
+      const seriesId = newId('series');
+      const batch = writeBatch(db);
+      dates.forEach(date => batch.set(doc(collection(db, 'personal_plans')), {
+        userId: uid, ...withReminder(date), seriesId, scope: 'PERSONAL', createdAt: nowISO,
+      }));
+      await batch.commit();
+      triggerNotify(`${dates.length} sessions planned ✓`, 'success');
     } else {
-      await addDoc(collection(db, 'personal_plans'), { userId: uid, ...fields, scope: 'PERSONAL', createdAt: new Date().toISOString() });
+      await addDoc(collection(db, 'personal_plans'), { userId: uid, ...withReminder(fields.date), scope: 'PERSONAL', createdAt: nowISO });
       triggerNotify('Personal session planned ✓', 'success');
     }
     setPersonalEditor(null);
   };
+
+  // My templates, saved on the profile (users/{uid}.sessionTemplates).
+  const saveMyTemplates = async (next) => {
+    if (!signedInUid) throw new Error('Not signed in');
+    await updateDoc(doc(db, 'users', signedInUid), { sessionTemplates: next });
+    setUserProfile(p => ({ ...p, sessionTemplates: next }));
+  };
+  const myTemplates = Array.isArray(userProfile?.sessionTemplates) ? userProfile.sessionTemplates : [];
 
   const duplicatePersonalPlan = async (plan) => {
     const date = oneWeekLater(plan.date || todayFormatted);
@@ -1234,6 +1263,7 @@ export default function App() {
   };
 
   const deletePersonalPlan = async (plan) => {
+    if (plan.seriesId) { setSeriesDelete({ plan }); return; }
     if (!window.confirm(`Delete "${plan.title}" on ${plan.date}? This can't be undone.`)) return;
     try {
       await deleteDoc(doc(db, 'personal_plans', plan.id));
@@ -1242,6 +1272,23 @@ export default function App() {
       console.error('Error deleting session:', err);
       triggerNotify("Couldn't delete that session. Please try again.", 'info');
     }
+  };
+
+  // For a weekly series: delete just this one, or this and every later one.
+  const deleteFromSeries = async (plan, andLater) => {
+    const targets = andLater
+      ? personalPlans.filter(p => p.seriesId === plan.seriesId && p.date >= plan.date)
+      : [plan];
+    try {
+      const batch = writeBatch(db);
+      targets.forEach(p => batch.delete(doc(db, 'personal_plans', p.id)));
+      await batch.commit();
+      triggerNotify(targets.length === 1 ? 'Session deleted.' : `${targets.length} sessions deleted.`, 'info');
+    } catch (err) {
+      console.error('Error deleting sessions:', err);
+      triggerNotify("Couldn't delete those sessions. Please try again.", 'info');
+    }
+    setSeriesDelete(null);
   };
 
   // Past sessions that didn't happen: mark skipped (or undo) instead of logging.
@@ -1610,10 +1657,30 @@ export default function App() {
           logs={myLogs}
           isSpin={computeUserACWR(currentHuman.uid).isSpin}
           today={todayFormatted}
+          pushEnabled={!!userProfile?.fcmPushEnabled}
+          myTemplates={myTemplates}
+          onSaveTemplate={(tpl) => saveMyTemplates([...myTemplates, tpl])}
+          onDeleteTemplate={(id) => saveMyTemplates(myTemplates.filter(t => t.id !== id))}
           onSave={savePersonalPlan}
           onClose={() => setPersonalEditor(null)}
         />
       )}
+
+      {seriesDelete && (() => {
+        const plan = seriesDelete.plan;
+        const later = personalPlans.filter(p => p.seriesId === plan.seriesId && p.date >= plan.date).length;
+        return (
+          <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-end sm:items-center justify-center p-4" onClick={() => setSeriesDelete(null)}>
+            <div role="dialog" aria-modal="true" aria-labelledby="series-delete-title" className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-sm p-6 shadow-2xl space-y-3" onClick={(e) => e.stopPropagation()}>
+              <h3 id="series-delete-title" className="font-extrabold text-base text-white">Delete repeating session</h3>
+              <p className="text-xs text-slate-300">"{plan.title}" on {plan.date} is part of a weekly series.</p>
+              <button type="button" onClick={() => deleteFromSeries(plan, false)} className="w-full bg-slate-950 hover:bg-slate-800 text-slate-100 border border-slate-700 font-bold text-xs py-3 rounded-xl">Delete only this session</button>
+              <button type="button" onClick={() => deleteFromSeries(plan, true)} className="w-full bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/40 font-bold text-xs py-3 rounded-xl">Delete this and later sessions ({later})</button>
+              <button type="button" onClick={() => setSeriesDelete(null)} className="w-full text-xs font-bold text-slate-400 hover:text-white py-2">Cancel</button>
+            </div>
+          </div>
+        );
+      })()}
 
       {logEditor && (
         <LogSessionModal
@@ -2049,6 +2116,12 @@ export default function App() {
                                   <div className="flex flex-wrap items-center gap-2 justify-end">
                                     {item.status === 'SKIPPED' && (
                                       <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-300 bg-slate-800 border border-slate-700">⏭ Skipped</span>
+                                    )}
+                                    {item.seriesId && (
+                                      <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-300 bg-slate-950 border border-slate-800">🔁 Weekly</span>
+                                    )}
+                                    {item.reminderAt && !isPastPlan && (
+                                      <span title="A push reminder is set" className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-300 bg-slate-950 border border-slate-800">⏰ Reminder</span>
                                     )}
                                     <button
                                       onClick={(e) => { e.stopPropagation(); handleOpenPersonalPlanModal(item); }}
