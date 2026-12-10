@@ -23,6 +23,9 @@ import AttendanceSummary from './components/AttendanceSummary';
 import ClubSeasons from './components/ClubSeasons';
 import ProfileModal from './components/ProfileModal';
 import { profileSummary } from './lib/profile';
+import { daysBetween, PERSONAL } from './lib/workload';
+import LogSessionModal from './components/LogSessionModal';
+import WorkloadHistory from './components/WorkloadHistory';
 import { defaultSeason, seasonForDate, sortSeasons, inRange } from './lib/seasons';
 import { 
   createUserWithEmailAndPassword, 
@@ -234,6 +237,8 @@ export default function App() {
   // Chrome/Edge/Android fire `beforeinstallprompt`; we keep it and show our own
   // "Install App" button. iOS has no prompt, so the button opens instructions.
   const [showProfile, setShowProfile] = useState(false);
+  // Log Session dialog: null (closed) or { log } (log null = new entry).
+  const [logEditor, setLogEditor] = useState(null);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [installHelp, setInstallHelp] = useState(null); // null | 'install' | 'push'
   const [isInstalled, setIsInstalled] = useState(isRunningInstalled);
@@ -853,6 +858,55 @@ export default function App() {
     triggerNotify('Profile saved ✓', 'success');
   };
 
+  // ---- Workload logs (Log Session, edit, delete) ------------------------------
+  const myLogs = useMemo(() => globalLogs.filter(l => l.userId === currentHuman.uid), [globalLogs, currentHuman]);
+  // Clubs a player may share a log with: those whose roles allow logging workload.
+  const shareableClubs = userMemberships
+    .filter(m => canIn(m.clubId, 'log_own_workload'))
+    .map(m => clubs.find(c => c.id === m.clubId))
+    .filter(Boolean)
+    .map(c => ({ id: c.id, name: c.name, short: c.abbreviation || c.code || c.name }));
+  const clubShortName = (id) => {
+    const c = clubs.find(x => x.id === id);
+    return c ? (c.abbreviation || c.code || c.name) : 'Club';
+  };
+
+  const saveLog = async (fields) => {
+    if (!signedInUid) {
+      triggerNotify('Sign in to log sessions.', 'info');
+      return;
+    }
+    const nowISO = new Date().toISOString();
+    const { clubId, ...details } = fields;
+    if (logEditor?.log) {
+      // A log's owner and club can't change (firestore.rules); only its details.
+      await updateDoc(doc(db, 'logs', logEditor.log.id), { ...details, updatedAt: nowISO });
+      triggerNotify('Session updated ✓', 'success');
+    } else {
+      await addDoc(collection(db, 'logs'), {
+        userId: signedInUid,
+        clubId,
+        scope: clubId === PERSONAL ? 'PERSONAL' : 'CLUB',
+        planId: null,
+        ...details,
+        createdAt: nowISO,
+      });
+      triggerNotify(`Logged ${details.balls} ball${details.balls === 1 ? '' : 's'} ✓`, 'success');
+    }
+    setLogEditor(null);
+  };
+
+  const deleteLog = async (log) => {
+    if (!window.confirm(`Delete this ${log.type || 'session'} on ${log.date}? This can't be undone.`)) return;
+    try {
+      await deleteDoc(doc(db, 'logs', log.id));
+      triggerNotify('Session deleted.', 'info');
+    } catch (err) {
+      console.error('Error deleting log:', err);
+      triggerNotify("Couldn't delete that session. Please try again.", 'info');
+    }
+  };
+
   // ---- Session attendance (coach's register) -------------------------------
   // Each mark also saves the player's squads and name at the time, so past
   // seasons stay accurate after players move squads or leave the club.
@@ -1215,12 +1269,12 @@ export default function App() {
   };
 
   const computeUserACWR = (userId) => {
-    const today = new Date().toISOString();
     const userLogs = globalLogs.filter(l => l.userId === userId);
-	    
+
+    // Days ago by local calendar date (today = 0), so a session never slips
+    // into another day because of the time zone.
     const processed = userLogs.map(s => {
-      const sDate = new Date(s.date);
-      const diffDays = Math.max(0, Math.ceil((new Date(today) - sDate) / (1000 * 60 * 60 * 24)));
+      const diffDays = Math.max(0, daysBetween(s.date, todayFormatted));
       return { ...s, diffDays, workloadUnits: (s.balls || 0) * (s.rpe || 1) };
     });
 
@@ -1556,6 +1610,16 @@ export default function App() {
 
       {installHelpModal}
 
+      {logEditor && (
+        <LogSessionModal
+          log={logEditor.log}
+          clubs={shareableClubs}
+          today={todayFormatted}
+          onSave={saveLog}
+          onClose={() => setLogEditor(null)}
+        />
+      )}
+
       {showProfile && (
         <ProfileModal profile={currentHuman} onSave={saveProfile} onClose={() => setShowProfile(false)} />
       )}
@@ -1680,6 +1744,12 @@ export default function App() {
                   ✏️ Edit Profile
                 </button>
                 <button
+                  onClick={() => setLogEditor({ log: null })}
+                  className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs px-4 py-2.5 rounded-xl transition-all shadow"
+                >
+                  + Log Session
+                </button>
+                <button
                   onClick={() => {
                     setActiveTab('personal-planner');
                     handleOpenPersonalPlanModal();
@@ -1744,28 +1814,13 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="border-t border-slate-800 pt-4">
-                  <h4 className="font-bold text-xs text-slate-300 mb-3">Recent Workload History</h4>
-                  <div className="space-y-2">
-                    {globalLogs.filter(l => l.userId === currentHuman.uid || l.userId === 'user-starc').slice(0, 4).map(log => (
-                      <div key={log.id} className="bg-slate-950 p-3 rounded-xl border border-slate-800 flex justify-between items-center text-xs">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-white">{log.type}</span>
-                            <span className={`text-[10px] px-2 py-0.5 rounded font-bold ${log.scope === 'PERSONAL' ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'}`}>
-                              {log.scope === 'PERSONAL' ? '👤 Personal' : '🏏 Club'}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-400 mt-0.5">{log.notes || 'No notes added'}</p>
-                        </div>
-                        <div className="text-right">
-                          <span className="font-extrabold text-emerald-400 text-sm block">{log.balls} Balls</span>
-                          <span className="text-[10px] text-slate-400">RPE: {log.rpe}/10 | {log.date}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                <WorkloadHistory
+                  logs={myLogs}
+                  clubNameById={clubShortName}
+                  onAdd={() => setLogEditor({ log: null })}
+                  onEdit={(log) => setLogEditor({ log })}
+                  onDelete={deleteLog}
+                />
               </div>
             </div>
           </div>
@@ -2050,6 +2105,7 @@ export default function App() {
                                             setCompletionTarget({
                                               planId: item.id,
                                               id: item.id,
+                                              date: item.date,
                                               title: item.title,
                                               balls: item.balls || 36,
                                               rpe: item.rpe || 7
@@ -2289,6 +2345,7 @@ export default function App() {
                                           setCompletionTarget({
                                             planId: item.id,
                                             id: item.id,
+                                            date: item.date,
                                             clubId: item.clubId,
                                             title: item.title,
                                             balls: 36,
@@ -3931,7 +3988,8 @@ export default function App() {
                       clubId: completionTarget.clubId || 'club-personal',
                       planId: completionTarget.id,
                       scope: completionTarget.clubId ? 'CLUB' : 'PERSONAL',
-                      date: todayFormatted,
+                      // Counts on the day of the session, not the day it was verified.
+                      date: completionTarget.date || todayFormatted,
                       balls: Number(actualBalls),
                       rpe: Number(actualRPE),
                       soreness: Number(actualSoreness),
