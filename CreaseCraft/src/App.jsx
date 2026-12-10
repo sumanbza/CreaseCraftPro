@@ -27,6 +27,8 @@ import { computeAcwr, PERSONAL } from './lib/workload';
 import LogSessionModal from './components/LogSessionModal';
 import WorkloadHistory from './components/WorkloadHistory';
 import WorkloadTrend from './components/WorkloadTrend';
+import DrillsChecklist from './components/DrillsChecklist';
+import { weekStartMonday, toggleDrill } from './lib/drills';
 import { defaultSeason, seasonForDate, sortSeasons, inRange } from './lib/seasons';
 import { 
   createUserWithEmailAndPassword, 
@@ -37,9 +39,9 @@ import {
 } from 'firebase/auth';
 
 const DRILLS_LIBRARY = [
-  { id: 'd1', title: 'Shoulder Rotator Stability Band Walks', category: 'Pre-hab', reps: '3 sets x 12 reps', checked: false, desc: 'Protects rotator cuff deceleration muscles during explosive release.' },
-  { id: 'd2', title: 'Thoracic Extension & Spinal Twist', category: 'Mobility', reps: '5 mins dynamic', checked: false, desc: 'Increases thoracic spine mobility to prevent lumbar compression fractures.' },
-  { id: 'd3', title: 'Bottom-Hand Soft Isolation Drives', category: 'Technical', reps: '3 sets x 15 balls', checked: false, desc: 'Teaches soft wrist impact when defending against turning spin deliveries.' }
+  { id: 'd1', title: 'Shoulder Rotator Stability Band Walks', category: 'Pre-hab', reps: '3 sets x 12 reps', desc: 'Protects rotator cuff deceleration muscles during explosive release.' },
+  { id: 'd2', title: 'Thoracic Extension & Spinal Twist', category: 'Mobility', reps: '5 mins dynamic', desc: 'Increases thoracic spine mobility to prevent lumbar compression fractures.' },
+  { id: 'd3', title: 'Bottom-Hand Soft Isolation Drives', category: 'Technical', reps: '3 sets x 15 balls', desc: 'Teaches soft wrist impact when defending against turning spin deliveries.' }
 ];
 
 const MASTER_CAPABILITIES_CATALOGUE = [
@@ -160,7 +162,6 @@ export default function App() {
 
   // Firestore data (clubs, memberships, logs, plans, ...) is loaded further
   // down by useLiveQueries, scoped to the signed-in user and their clubs.
-  const [drills, setDrills] = useState(DRILLS_LIBRARY);
 
   // Active Context
   const [activeClubId, setActiveClubId] = useState('club-personal');
@@ -857,6 +858,22 @@ export default function App() {
     setUserProfile(prev => ({ ...prev, ...patch }));
     setShowProfile(false);
     triggerNotify('Profile saved ✓', 'success');
+  };
+
+  // ---- Weekly drills checklist (saved on the profile, resets each Monday) ---------
+  const drillWeekStart = weekStartMonday(todayFormatted);
+  const handleToggleDrill = async (drillId) => {
+    const previous = userProfile?.drillChecks;
+    const next = toggleDrill(previous, drillId, drillWeekStart);
+    setUserProfile(p => ({ ...p, drillChecks: next })); // show the tick straight away
+    if (!signedInUid) return;
+    try {
+      await updateDoc(doc(db, 'users', signedInUid), { drillChecks: next });
+    } catch (err) {
+      console.error('Error saving drill:', err);
+      setUserProfile(p => ({ ...p, drillChecks: previous }));
+      triggerNotify("Couldn't save that tick. Check your connection and try again.", 'info');
+    }
   };
 
   // ---- Workload logs (Log Session, edit, delete) ------------------------------
@@ -2398,42 +2415,12 @@ export default function App() {
                 )}
               </div>
 
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-                <h3 className="font-bold text-sm text-slate-200">Recommended Conditioning & Drills</h3>
-                <p className="text-xs text-slate-400">Pre-hab and technical routines to complete alongside your workload sessions.</p>
-
-                <div className="space-y-3">
-                  {drills.map(drill => (
-                    <div
-                      key={drill.id}
-                      onClick={() => {
-                        setDrills(prev => prev.map(d => d.id === drill.id ? { ...d, checked: !d.checked } : d));
-                      }}
-                      className={`p-3 rounded-xl border cursor-pointer transition-all ${
-                        drill.checked ? 'bg-emerald-500/10 border-emerald-500/40' : 'bg-slate-950 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={drill.checked}
-                            onChange={() => {}}
-                            className="accent-emerald-500 rounded"
-                          />
-                          <span className={`text-xs font-bold ${drill.checked ? 'line-through text-slate-400' : 'text-slate-100'}`}>
-                            {drill.title}
-                          </span>
-                        </div>
-                        <span className="text-[9px] bg-slate-900 px-2 py-0.5 rounded text-slate-400 font-semibold border border-slate-800">
-                          {drill.category}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-400 mt-1 pl-6">{drill.desc}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <DrillsChecklist
+                drills={DRILLS_LIBRARY}
+                drillChecks={userProfile?.drillChecks}
+                weekStart={drillWeekStart}
+                onToggle={handleToggleDrill}
+              />
 
             </div>
           </div>
