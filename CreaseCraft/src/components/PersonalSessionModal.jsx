@@ -3,6 +3,7 @@ import {
   TEMPLATES, LIMITS, defaultTemplateFor, bowls, parseTimeRange, durationText,
   effortLabel, numberOr, validatePlan, planFields,
 } from '../lib/personalPlans';
+import { previewPlannedSession, ACWR_LOW } from '../lib/workload';
 
 const DEFAULT_START = '16:00';
 const DEFAULT_END = '17:30';
@@ -31,9 +32,10 @@ function initialForm(plan, profile, today) {
 /**
  * Plan or edit a personal training session.
  * Props: plan (to edit, or null), profile (role decides the starting template),
- *        drills ([{ id, title, reps }]), today, onSave(fields) -> Promise, onClose()
+ *        drills ([{ id, title, reps }]), logs (the player's workload logs),
+ *        isSpin, today, onSave(fields) -> Promise, onClose()
  */
-export default function PersonalSessionModal({ plan, profile, drills, today, onSave, onClose }) {
+export default function PersonalSessionModal({ plan, profile, drills, logs = [], isSpin = false, today, onSave, onClose }) {
   const editing = !!plan;
   const [template, setTemplate] = useState(editing ? null : defaultTemplateFor(profile));
   const [form, setForm] = useState(() => initialForm(plan, profile, today));
@@ -85,6 +87,14 @@ export default function PersonalSessionModal({ plan, profile, drills, today, onS
   const label = 'text-[10px] text-slate-400 font-bold uppercase block mb-1';
   const iconBtn = 'h-8 w-8 shrink-0 rounded-lg border border-slate-800 bg-slate-950 text-slate-400 hover:text-white disabled:opacity-30 text-xs font-bold';
   const duration = durationText(form.startTime, form.endTime);
+
+  // Injury-risk preview: the workload ratio on the session's date with and
+  // without it, from logged sessions (a log of this same session is left out).
+  const ballsNum = Number(form.balls);
+  const previewable = form.date && Number.isInteger(ballsNum) && ballsNum >= 0;
+  const preview = previewable
+    ? previewPlannedSession(logs.filter(l => !plan || l.planId !== plan.id), { date: form.date, balls: ballsNum, rpe: form.rpe }, isSpin)
+    : null;
 
   return (
     <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-start justify-center p-4 overflow-y-auto py-10" onClick={onClose}>
@@ -162,6 +172,47 @@ export default function PersonalSessionModal({ plan, profile, drills, today, onS
               </div>
             </div>
           </div>
+
+          {preview && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="risk-preview"
+              className={`rounded-xl border p-3 text-xs ${
+                preview.noLoad ? 'bg-slate-950 border-slate-800 text-slate-300'
+                  : preview.status === 'Spike' ? 'bg-rose-500/10 border-rose-500/40 text-rose-100'
+                    : preview.status === 'Underprepared' ? 'bg-amber-500/10 border-amber-500/30 text-amber-100'
+                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-100'
+              }`}
+            >
+              {preview.noLoad ? (
+                <p>● No bowling in this session, so your workload ratio stays at <strong>{preview.before}</strong>.</p>
+              ) : preview.status === 'Spike' ? (
+                <>
+                  <p className="font-bold">▲ Spike risk: this would take your workload ratio from {preview.before} to {preview.after}, above your safe limit of {preview.spikeLimit}.</p>
+                  {preview.suggestedBalls > 0 ? (
+                    <p className="mt-1 flex flex-wrap items-center gap-2">
+                      <span>Up to {preview.suggestedBalls} balls at this effort keeps you in the safe zone.</span>
+                      <button
+                        type="button"
+                        onClick={() => setForm(f => ({ ...f, balls: String(preview.suggestedBalls) }))}
+                        className="bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-100 font-bold px-2.5 py-1 rounded-lg"
+                      >
+                        Use {preview.suggestedBalls} balls
+                      </button>
+                    </p>
+                  ) : (
+                    <p className="mt-1">Even one over at this effort would spike. Consider a rest day, lower effort, or a non-bowling session.</p>
+                  )}
+                </>
+              ) : preview.status === 'Underprepared' ? (
+                <p>▼ Workload ratio {preview.before} → {preview.after}: still below {ACWR_LOW}. Fine for a light or recovery session; build up gradually.</p>
+              ) : (
+                <p>● Workload ratio {preview.before} → {preview.after}: within your safe zone ({ACWR_LOW}–{preview.spikeLimit}).</p>
+              )}
+              <p className="mt-1 text-[10px] opacity-70">Based on the sessions you've logged up to {form.date}.</p>
+            </div>
+          )}
 
           <fieldset className="space-y-2 bg-slate-950 p-4 rounded-xl border border-slate-800">
             <legend className="text-[10px] text-emerald-400 font-extrabold uppercase px-1">📋 Activities ({form.activities.filter(a => a.trim()).length})</legend>
