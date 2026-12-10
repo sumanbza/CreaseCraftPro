@@ -1,4 +1,6 @@
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
+const { sendDueReminders } = require("./reminders");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
@@ -97,3 +99,12 @@ exports.sendAnnouncementNotification = onDocumentCreated("announcements/{annId}"
     return null;
   }
 });
+
+// Push reminders before planned personal sessions (see reminders.js).
+exports.sendSessionReminders = onSchedule(
+  { schedule: "every 15 minutes", timeZone: "Australia/Melbourne" },
+  async () => {
+    const result = await sendDueReminders({ db, messaging: getMessaging(), now: new Date() });
+    console.log(`Session reminders: checked ${result.checked}, sent ${result.sent}, skipped ${result.skipped}`);
+  }
+);

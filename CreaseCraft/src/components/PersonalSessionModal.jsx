@@ -2,7 +2,9 @@ import { useState } from 'react';
 import {
   TEMPLATES, LIMITS, defaultTemplateFor, bowls, parseTimeRange, durationText,
   effortLabel, numberOr, validatePlan, planFields,
+  WEEKDAYS, MAX_REPEAT_WEEKS, MAX_MY_TEMPLATES, weekdayIndex, repeatDates, templateFromForm, REMINDER_OPTIONS,
 } from '../lib/personalPlans';
+import { formatDate } from '../lib/seasons';
 import { previewPlannedSession, ACWR_LOW } from '../lib/workload';
 
 const DEFAULT_START = '16:00';
@@ -33,9 +35,14 @@ function initialForm(plan, profile, today) {
  * Plan or edit a personal training session.
  * Props: plan (to edit, or null), profile (role decides the starting template),
  *        drills ([{ id, title, reps }]), logs (the player's workload logs),
- *        isSpin, today, onSave(fields) -> Promise, onClose()
+ *        isSpin, today, pushEnabled,
+ *        myTemplates, onSaveTemplate(tpl) -> Promise, onDeleteTemplate(id) -> Promise,
+ *        onSave(fields, { dates }) -> Promise, onClose()
  */
-export default function PersonalSessionModal({ plan, profile, drills, logs = [], isSpin = false, today, onSave, onClose }) {
+export default function PersonalSessionModal({
+  plan, profile, drills, logs = [], isSpin = false, today, pushEnabled = false,
+  myTemplates = [], onSaveTemplate, onDeleteTemplate, onSave, onClose,
+}) {
   const editing = !!plan;
   const [template, setTemplate] = useState(editing ? null : defaultTemplateFor(profile));
   const [form, setForm] = useState(() => initialForm(plan, profile, today));
@@ -44,11 +51,41 @@ export default function PersonalSessionModal({ plan, profile, drills, logs = [],
   const set = (key) => (e) => setForm(f => ({ ...f, [key]: e.target.value }));
   const playerBowls = bowls(profile);
 
+  // Repeat weekly (new sessions only), reminder, and "save as my template".
+  const [repeat, setRepeat] = useState({ on: false, weekdays: [weekdayIndex(form.date || today)], weeks: 4 });
+  const [reminder, setReminder] = useState(String(plan ? numberOr(plan.reminderMinutes, 0) : (pushEnabled ? 60 : 0)));
+  const [tplName, setTplName] = useState(null); // null = closed
+  const [tplMsg, setTplMsg] = useState('');
+  const dates = !editing && repeat.on ? repeatDates(form.date, repeat.weekdays, repeat.weeks) : [form.date];
+  const toggleWeekday = (i) => setRepeat(r => ({ ...r, weekdays: r.weekdays.includes(i) ? r.weekdays.filter(x => x !== i) : [...r.weekdays, i] }));
+
   const applyTemplate = (key) => {
     const t = TEMPLATES[key];
     setTemplate(key);
     setForm(f => ({ ...f, title: t.title, balls: String(t.balls), rpe: String(t.rpe), notes: t.notes, activities: [...t.activities] }));
     setError('');
+  };
+  const applyMyTemplate = (t) => {
+    setTemplate(`my:${t.id}`);
+    setForm(f => ({
+      ...f,
+      title: t.title, balls: String(numberOr(t.balls, 0)), rpe: String(numberOr(t.rpe, 6)), notes: t.notes || '',
+      activities: t.activities?.length ? [...t.activities] : [''],
+      startTime: t.startTime || f.startTime, endTime: t.endTime || f.endTime,
+    }));
+    setError('');
+  };
+  const saveAsTemplate = async () => {
+    const name = (tplName || '').trim();
+    if (!name) { setTplMsg('Give the template a name.'); return; }
+    if (myTemplates.length >= MAX_MY_TEMPLATES) { setTplMsg(`You can keep up to ${MAX_MY_TEMPLATES} templates. Delete one first.`); return; }
+    try {
+      await onSaveTemplate(templateFromForm(name, form));
+      setTplName(null);
+      setTplMsg(`Saved "${name}" to My templates.`);
+    } catch {
+      setTplMsg("Couldn't save the template. Please try again.");
+    }
   };
 
   const setActivity = (i, value) => setForm(f => ({ ...f, activities: f.activities.map((a, j) => (j === i ? value : a)) }));
@@ -71,12 +108,13 @@ export default function PersonalSessionModal({ plan, profile, drills, logs = [],
 
   const submit = async (e) => {
     e.preventDefault();
-    const problem = validatePlan(form);
+    const problem = validatePlan(form)
+      || (!editing && repeat.on && repeat.weekdays.length === 0 ? 'Pick at least one day to repeat on.' : null);
     if (problem) { setError(problem); return; }
     setBusy(true);
     setError('');
     try {
-      await onSave(planFields(form));
+      await onSave({ ...planFields(form), reminderMinutes: Number(reminder) }, { dates });
     } catch {
       setError("Couldn't save this session. Check your connection and try again — your changes are still here.");
       setBusy(false);
@@ -130,6 +168,26 @@ export default function PersonalSessionModal({ plan, profile, drills, logs = [],
                   </button>
                 ))}
               </div>
+              {myTemplates.length > 0 && (
+                <div className="mt-2">
+                  <span className="text-[10px] text-slate-400 font-bold uppercase block mb-1">My templates</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {myTemplates.map(t => (
+                      <span key={t.id} className={`inline-flex items-center rounded-lg border text-[11px] font-bold ${template === `my:${t.id}` ? 'bg-sky-500/20 text-sky-200 border-sky-500/50' : 'bg-slate-950 text-slate-300 border-slate-800'}`}>
+                        <button type="button" role="radio" aria-checked={template === `my:${t.id}`} onClick={() => applyMyTemplate(t)} className="px-3 py-1.5">⭐ {t.name}</button>
+                        <button
+                          type="button"
+                          aria-label={`Delete template ${t.name}`}
+                          onClick={async () => { if (window.confirm(`Delete your template "${t.name}"?`)) { await onDeleteTemplate(t.id); } }}
+                          className="px-2 py-1.5 text-slate-500 hover:text-rose-400 border-l border-slate-800"
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
               <p className="text-[11px] text-slate-500 mt-1">Picked for your role. Choosing another replaces the title, targets and activities below.</p>
             </fieldset>
           )}
@@ -248,9 +306,69 @@ export default function PersonalSessionModal({ plan, profile, drills, logs = [],
             </div>
           </fieldset>
 
+          {!editing && (
+            <fieldset className="space-y-2 bg-slate-950 p-4 rounded-xl border border-slate-800">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer">
+                <input type="checkbox" checked={repeat.on} onChange={(e) => { const on = e.target.checked; setRepeat(r => ({ ...r, on, weekdays: on && form.date ? [weekdayIndex(form.date)] : r.weekdays })); }} className="accent-emerald-500 h-4 w-4" />
+                🔁 Repeat weekly
+              </label>
+              {repeat.on && (
+                <>
+                  <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Repeat on">
+                    {WEEKDAYS.map((d, i) => (
+                      <button
+                        key={d}
+                        type="button"
+                        aria-pressed={repeat.weekdays.includes(i)}
+                        onClick={() => toggleWeekday(i)}
+                        className={`w-11 py-1.5 rounded-lg text-[11px] font-bold border ${repeat.weekdays.includes(i) ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50' : 'bg-slate-900 text-slate-400 border-slate-800'}`}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                    for
+                    <select aria-label="Number of weeks" value={repeat.weeks} onChange={(e) => setRepeat(r => ({ ...r, weeks: Number(e.target.value) }))} className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-100">
+                      {Array.from({ length: MAX_REPEAT_WEEKS }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} week{n === 1 ? '' : 's'}</option>)}
+                    </select>
+                  </label>
+                  <p data-testid="repeat-summary" className="text-[11px] text-slate-400">
+                    {dates.length > 0
+                      ? `Creates ${dates.length} session${dates.length === 1 ? '' : 's'}: ${formatDate(dates[0])}${dates.length > 1 ? ` – ${formatDate(dates[dates.length - 1])}` : ''}. The workload preview above is for the first one.`
+                      : 'Pick at least one day.'}
+                  </p>
+                </>
+              )}
+            </fieldset>
+          )}
+
+          <div>
+            <label htmlFor="ps-reminder" className={label}>Reminder</label>
+            <select id="ps-reminder" value={reminder} onChange={(e) => setReminder(e.target.value)} className={field}>
+              {REMINDER_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            {Number(reminder) > 0 && !pushEnabled && (
+              <p className="text-[11px] text-amber-300 mt-1">Turn on 🔔 Enable Push at the top of the app to receive reminders on this device.</p>
+            )}
+          </div>
+
           <div>
             <label htmlFor="ps-notes" className={label}>Notes (optional)</label>
             <textarea id="ps-notes" rows="2" maxLength={LIMITS.notesMax} value={form.notes} onChange={set('notes')} placeholder="Focus for this session" className={field} />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {tplName === null ? (
+              <button type="button" onClick={() => { setTplName(form.title || ''); setTplMsg(''); }} className="text-[11px] font-bold text-sky-300 hover:text-sky-200">⭐ Save as my template</button>
+            ) : (
+              <>
+                <input aria-label="Template name" value={tplName} maxLength={40} onChange={(e) => setTplName(e.target.value)} placeholder="Template name" className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-white" />
+                <button type="button" onClick={saveAsTemplate} className="text-[11px] font-bold text-slate-950 bg-sky-400 hover:bg-sky-300 px-3 py-1.5 rounded-lg">Save template</button>
+                <button type="button" onClick={() => setTplName(null)} className="text-[11px] font-bold text-slate-400 hover:text-white">Cancel</button>
+              </>
+            )}
+            {tplMsg && <span role="status" className="text-[11px] text-slate-300">{tplMsg}</span>}
           </div>
 
           {error && <p role="alert" className="text-xs font-bold text-rose-400">⚠️ {error}</p>}
@@ -258,7 +376,7 @@ export default function PersonalSessionModal({ plan, profile, drills, logs = [],
           <div className="flex items-center gap-3 pt-1">
             <button type="button" onClick={onClose} className="w-1/3 bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold text-xs py-3 rounded-xl">Cancel</button>
             <button type="submit" disabled={busy} className="w-2/3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs py-3 rounded-xl disabled:opacity-60 disabled:cursor-wait">
-              {busy ? 'Saving…' : editing ? 'Save changes' : 'Save personal session ✓'}
+              {busy ? 'Saving…' : editing ? 'Save changes' : dates.length > 1 ? `Save ${dates.length} sessions ✓` : 'Save personal session ✓'}
             </button>
           </div>
         </form>
