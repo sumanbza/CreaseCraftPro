@@ -29,6 +29,8 @@ import WorkloadHistory from './components/WorkloadHistory';
 import WorkloadTrend from './components/WorkloadTrend';
 import DrillsChecklist from './components/DrillsChecklist';
 import { weekStartMonday, toggleDrill } from './lib/drills';
+import PersonalSessionModal from './components/PersonalSessionModal';
+import { numberOr, oneWeekLater } from './lib/personalPlans';
 import { defaultSeason, seasonForDate, sortSeasons, inRange } from './lib/seasons';
 import { 
   createUserWithEmailAndPassword, 
@@ -200,11 +202,8 @@ export default function App() {
   const [newAnnMessage, setNewAnnMessage] = useState('');
   const [newAnnTargetSquadId, setNewAnnTargetSquadId] = useState('ALL');
 
-  // Personal Form
-  const [personalPlanBalls, setPersonalPlanBalls] = useState(36);
-  const [personalPlanRPE, setPersonalPlanRPE] = useState(7);
-  const [personalPlanNotes, setPersonalPlanNotes] = useState('Focus on delivery rhythm');
-  const [personalActivities, setPersonalActivities] = useState(['', '', '', '', '']);
+  // Personal session form: null (closed) or { plan } (plan null = new session)
+  const [personalEditor, setPersonalEditor] = useState(null);
 
   // Zone Allocator Form State
   const [newNetLanes, setNewNetLanes] = useState([
@@ -1149,36 +1148,7 @@ export default function App() {
   };
 
   const handleOpenPersonalPlanModal = (planToEdit = null) => {
-    if (planToEdit) {
-      setEditingPlanId(planToEdit.id);
-      setNewPlanTitle(planToEdit.title || '');
-      setNewPlanDate(planToEdit.date || todayFormatted);
-      setNewPlanTime(planToEdit.time || '4:00 PM - 5:30 PM');
-      setPersonalPlanBalls(planToEdit.balls || 36);
-      setPersonalPlanRPE(planToEdit.rpe || 7);
-      setPersonalPlanNotes(planToEdit.notes || '');
-      setPersonalActivities(
-        planToEdit.activities && planToEdit.activities.length === 5 
-          ? planToEdit.activities 
-          : [...(planToEdit.activities || []), '', '', '', '', ''].slice(0, 5)
-      );
-    } else {
-      setEditingPlanId(null);
-      setNewPlanTitle('Personal Throwdowns & Run-up Rhythm');
-      setNewPlanDate(todayFormatted);
-      setNewPlanTime('4:00 PM - 5:30 PM');
-      setPersonalPlanBalls(36);
-      setPersonalPlanRPE(7);
-      setPersonalPlanNotes('Solo run-up rhythm and target yorker execution');
-      setPersonalActivities([
-        'Shoulder & Lower Back Dynamic Warmup',
-        'Solo Run-Up Rhythm Drills (6 reps)',
-        'Target Yorker Spot Bowling (18 deliveries)',
-        'Good Length Outswing Execution (18 deliveries)',
-        'Cool-down & Rotator Cuff Mobility Band Exercises'
-      ]);
-    }
-    setShowCreatePlanModal(true);
+    setPersonalEditor({ plan: planToEdit });
   };
 
   const handleSaveZonePlan = async (e) => {
@@ -1224,43 +1194,65 @@ export default function App() {
     setEditingPlanId(null);
   };
 
-  const handleSavePersonalPlan = async (e) => {
-    e.preventDefault();
-    const activeUid = currentHuman.uid || auth.currentUser?.uid;
-
-    try {
-      if (editingPlanId) {
-        const planRef = doc(db, 'personal_plans', editingPlanId);
-        await updateDoc(planRef, {
-          title: newPlanTitle || 'Personal Session',
-          date: newPlanDate,
-          time: newPlanTime,
-          balls: Number(personalPlanBalls) || 36,
-          rpe: Number(personalPlanRPE) || 7,
-          notes: personalPlanNotes,
-          activities: personalActivities,
-        });
-        triggerNotify('Updated personal session plan in Firestore! ✓', 'success');
-      } else {
-        await addDoc(collection(db, 'personal_plans'), {
-          userId: activeUid,
-          title: newPlanTitle || 'Personal Session',
-          date: newPlanDate,
-          time: newPlanTime,
-          balls: Number(personalPlanBalls) || 36,
-          rpe: Number(personalPlanRPE) || 7,
-          notes: personalPlanNotes,
-          activities: personalActivities,
-          scope: 'PERSONAL',
-          createdAt: new Date().toISOString()
-        });
-        triggerNotify('Scheduled personal session in Firestore! ✓', 'success');
-      }
-    } catch (err) {
-      console.error("Error saving personal plan:", err);
+  // Throws on failure so the form stays open with a message.
+  const savePersonalPlan = async (fields) => {
+    const uid = signedInUid;
+    if (!uid) throw new Error('Not signed in');
+    const editing = personalEditor?.plan;
+    if (editing) {
+      await updateDoc(doc(db, 'personal_plans', editing.id), { ...fields, updatedAt: new Date().toISOString() });
+      triggerNotify('Session updated ✓', 'success');
+    } else {
+      await addDoc(collection(db, 'personal_plans'), { userId: uid, ...fields, scope: 'PERSONAL', createdAt: new Date().toISOString() });
+      triggerNotify('Personal session planned ✓', 'success');
     }
-    setShowCreatePlanModal(false);
-    setEditingPlanId(null);
+    setPersonalEditor(null);
+  };
+
+  const duplicatePersonalPlan = async (plan) => {
+    const date = oneWeekLater(plan.date || todayFormatted);
+    try {
+      await addDoc(collection(db, 'personal_plans'), {
+        userId: signedInUid,
+        title: plan.title || 'Personal session',
+        date,
+        startTime: plan.startTime || '',
+        endTime: plan.endTime || '',
+        time: plan.time || '',
+        balls: numberOr(plan.balls, 0),
+        rpe: numberOr(plan.rpe, 6),
+        notes: plan.notes || '',
+        activities: Array.isArray(plan.activities) ? plan.activities.filter(a => a && a.trim()) : [],
+        scope: 'PERSONAL',
+        createdAt: new Date().toISOString(),
+      });
+      triggerNotify(`Copied to ${date} ✓`, 'success');
+    } catch (err) {
+      console.error('Error duplicating session:', err);
+      triggerNotify("Couldn't copy that session. Please try again.", 'info');
+    }
+  };
+
+  const deletePersonalPlan = async (plan) => {
+    if (!window.confirm(`Delete "${plan.title}" on ${plan.date}? This can't be undone.`)) return;
+    try {
+      await deleteDoc(doc(db, 'personal_plans', plan.id));
+      triggerNotify('Session deleted.', 'info');
+    } catch (err) {
+      console.error('Error deleting session:', err);
+      triggerNotify("Couldn't delete that session. Please try again.", 'info');
+    }
+  };
+
+  // Past sessions that didn't happen: mark skipped (or undo) instead of logging.
+  const setPersonalPlanSkipped = async (plan, skipped) => {
+    try {
+      await updateDoc(doc(db, 'personal_plans', plan.id), { status: skipped ? 'SKIPPED' : null, updatedAt: new Date().toISOString() });
+      triggerNotify(skipped ? 'Marked as skipped.' : 'Skipped mark removed.', 'info');
+    } catch (err) {
+      console.error('Error updating session:', err);
+      triggerNotify("Couldn't update that session. Please try again.", 'info');
+    }
   };
 
   const handleSaveAnnouncement = async (e) => {
@@ -1609,6 +1601,17 @@ export default function App() {
       </header>
 
       {installHelpModal}
+
+      {personalEditor && (
+        <PersonalSessionModal
+          plan={personalEditor.plan}
+          profile={currentHuman}
+          drills={DRILLS_LIBRARY}
+          today={todayFormatted}
+          onSave={savePersonalPlan}
+          onClose={() => setPersonalEditor(null)}
+        />
+      )}
 
       {logEditor && (
         <LogSessionModal
@@ -2042,92 +2045,62 @@ export default function App() {
                               {isPersonal ? (
                                 <>
                                   <div className="flex flex-wrap items-center gap-2 justify-end">
+                                    {item.status === 'SKIPPED' && (
+                                      <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-300 bg-slate-800 border border-slate-700">⏭ Skipped</span>
+                                    )}
                                     <button
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        if (isPastPlan) return;
-                                        handleOpenPersonalPlanModal(item);
-                                      }}
-                                      disabled={isPastPlan}
-                                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                                        isPastPlan 
-                                          ? 'bg-slate-950 text-slate-600 border border-slate-800 cursor-not-allowed' 
-                                          : 'bg-slate-950 hover:bg-slate-800 text-emerald-400 border border-slate-800'
-                                      }`}
+                                      onClick={(e) => { e.stopPropagation(); handleOpenPersonalPlanModal(item); }}
+                                      className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all bg-slate-950 hover:bg-slate-800 text-emerald-400 border border-slate-800"
                                     >
                                       ✏️ Edit
                                     </button>
-
                                     <button
-                                      onClick={async (e) => {
-                                        e.stopPropagation();
-                                        try {
-                                          const duplicatedPlan = {
-                                            userId: currentHuman.uid || auth.currentUser?.uid,
-                                            title: item.title + ' (Copy)',
-                                            date: getNextWeekFormatted(),
-                                            time: item.time || '4:00 PM - 5:30 PM',
-                                            balls: item.balls || 36,
-                                            rpe: item.rpe || 7,
-                                            notes: item.notes || '',
-                                            activities: item.activities || [],
-                                            scope: 'PERSONAL',
-                                            createdAt: new Date().toISOString()
-                                          };
-                                          await addDoc(collection(db, 'personal_plans'), duplicatedPlan);
-                                          triggerNotify('Duplicated session for next week! ✓', 'success');
-                                        } catch (err) {
-                                          console.error("Error duplicating session:", err);
-                                        }
-                                      }}
-                                      className="bg-slate-950 hover:bg-slate-800 text-indigo-400 border border-slate-800 px-3 py-1.5 rounded-xl text-xs font-bold transition-all"
+                                      onClick={(e) => { e.stopPropagation(); duplicatePersonalPlan(item); }}
+                                      title="Copy this session to the same day next week"
+                                      className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all bg-slate-950 hover:bg-slate-800 text-indigo-300 border border-slate-800"
                                     >
-                                      📋 Duplicate
+                                      📋 Copy to next week
                                     </button>
-
                                     <button
-                                      onClick={async (e) => {
-                                        e.stopPropagation();
-                                        if (isPastPlan) return;
-                                        const planRef = doc(db, 'personal_plans', item.id);
-                                        await deleteDoc(planRef);
-                                        triggerNotify('Personal session deleted from Firestore.', 'info');
-                                      }}
-                                      disabled={isPastPlan}
-                                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                                        isPastPlan 
-                                          ? 'bg-slate-950 text-slate-600 border border-slate-800 cursor-not-allowed' 
-                                          : 'bg-slate-950 hover:bg-rose-950/40 text-rose-400 border border-slate-800'
-                                      }`}
+                                      onClick={(e) => { e.stopPropagation(); deletePersonalPlan(item); }}
+                                      className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all bg-slate-950 hover:bg-rose-950/40 text-rose-400 border border-slate-800"
                                     >
-                                      Delete Plan
+                                      Delete
                                     </button>
-
-                                    {isPastPlan && (
+                                    {isPastPlan && !isVerified && item.status !== 'SKIPPED' && (
+                                      <button
+                                        onClick={(e) => { e.stopPropagation(); setPersonalPlanSkipped(item, true); }}
+                                        className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800"
+                                      >
+                                        ✕ Skipped
+                                      </button>
+                                    )}
+                                    {item.status === 'SKIPPED' && (
+                                      <button
+                                        onClick={(e) => { e.stopPropagation(); setPersonalPlanSkipped(item, false); }}
+                                        className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800"
+                                      >
+                                        Undo skip
+                                      </button>
+                                    )}
+                                    {isPastPlan && item.status !== 'SKIPPED' && (
                                       <button
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           if (!isVerified) {
-                                            setCompletionTarget({
-                                              planId: item.id,
-                                              id: item.id,
-                                              date: item.date,
-                                              title: item.title,
-                                              balls: item.balls || 36,
-                                              rpe: item.rpe || 7
-                                            });
-                                            setActualBalls(item.balls || 36);
-                                            setActualRPE(item.rpe || 7);
+                                            const plannedBalls = numberOr(item.balls, 0);
+                                            const plannedRpe = numberOr(item.rpe, 6);
+                                            setCompletionTarget({ planId: item.id, id: item.id, date: item.date, title: item.title, balls: plannedBalls, rpe: plannedRpe });
+                                            setActualBalls(plannedBalls);
+                                            setActualRPE(plannedRpe);
                                           }
                                         }}
                                         disabled={isVerified}
-                                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                                          isVerified 
-                                            ? 'bg-slate-800 text-slate-500 cursor-default' 
-                                            : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                                        className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all ${
+                                          isVerified ? 'bg-slate-800 text-slate-500 cursor-default' : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
                                         }`}
                                       >
-                                        {isVerified ? '✓ Verified' : '✓ Verify & Log'}
+                                        {isVerified ? '✓ Done & logged' : '✓ Done — log it'}
                                       </button>
                                     )}
                                   </div>
@@ -3329,23 +3302,21 @@ export default function App() {
             
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <h3 className="font-extrabold text-base text-white flex items-center gap-2">
-                {isPersonalWorkspace
-                  ? (editingPlanId ? '👤 Edit Personal Session' : '👤 Plan a Personal Session')
-                  : '🏏 Create / Edit Club Training Plan'}
+                🏏 Create / Edit Club Training Plan
               </h3>
               <button onClick={() => setShowCreatePlanModal(false)} className="text-slate-400 hover:text-white font-bold text-xs">
                 ✕ Close
               </button>
             </div>
 
-            <form onSubmit={isPersonalWorkspace ? handleSavePersonalPlan : handleSaveZonePlan} className="space-y-4">
+            <form onSubmit={handleSaveZonePlan} className="space-y-4">
               <div>
                 <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Session Title</label>
                 <input
                   type="text"
                   value={newPlanTitle}
                   onChange={(e) => setNewPlanTitle(e.target.value)}
-                  placeholder={isPersonalWorkspace ? "e.g. Solo Throwdown & Run-Up Rhythm" : "e.g. Tuesday Night Main Squad Microcycle"}
+                  placeholder="e.g. Tuesday Night Main Squad Microcycle"
                   required
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-emerald-500 font-semibold"
                 />
@@ -3368,70 +3339,13 @@ export default function App() {
                     type="text"
                     value={newPlanTime}
                     onChange={(e) => setNewPlanTime(e.target.value)}
-                    placeholder={isPersonalWorkspace ? "e.g. 4:00 PM - 5:30 PM" : "e.g. 6:00 PM - 7:30 PM"}
+                    placeholder="e.g. 6:00 PM - 7:30 PM"
                     required
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
 
-              {isPersonalWorkspace ? (
-                <div className="space-y-4 pt-2">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Target Ball Volume</label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={personalPlanBalls}
-                        onChange={(e) => setPersonalPlanBalls(e.target.value)}
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-emerald-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Target Effort (RPE 1-10)</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="10"
-                        value={personalPlanRPE}
-                        onChange={(e) => setPersonalPlanRPE(e.target.value)}
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-emerald-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-2 bg-slate-950 p-4 rounded-xl border border-slate-800">
-                    <label className="text-[10px] text-emerald-400 font-extrabold uppercase block border-b border-slate-800 pb-1">
-                      📋 Planned Session Activities ({personalActivities.length} Steps)
-                    </label>
-                    {personalActivities.map((act, index) => (
-                      <div key={index} className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-slate-400 w-20 shrink-0">Activity {index + 1}:</span>
-                        <input
-                          type="text"
-                          value={act}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setPersonalActivities(prev => prev.map((a, i) => i === index ? val : a));
-                          }}
-                          className="flex-grow min-w-0 bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
-                        />
-                      </div>
-                    ))}
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Technical Notes</label>
-                    <textarea
-                      rows="2"
-                      value={personalPlanNotes}
-                      onChange={(e) => setPersonalPlanNotes(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                </div>
-              ) : (
                 <div className="space-y-4 pt-2">
                   <div className="bg-slate-950 p-4 rounded-xl border border-emerald-500/30 space-y-3">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-800 pb-3">
@@ -3690,7 +3604,6 @@ export default function App() {
                     })}
                   </div>
                 </div>
-              )}
 
              {/* Form Action Buttons */}
               <div className="flex items-center gap-3 pt-2">
@@ -3706,7 +3619,7 @@ export default function App() {
                   type="submit"
                   className="w-2/3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs py-3 rounded-xl transition-all shadow"
                 >
-                  {isPersonalWorkspace ? 'Save personal session ✓' : 'Save club training plan ✓'}
+                  Save club training plan ✓
                 </button>
               </div>
             </form>
