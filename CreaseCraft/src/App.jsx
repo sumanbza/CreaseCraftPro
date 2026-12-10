@@ -21,6 +21,8 @@ import { attendanceId, ownAttendance } from './lib/attendance';
 import AttendanceRegister from './components/AttendanceRegister';
 import AttendanceSummary from './components/AttendanceSummary';
 import ClubSeasons from './components/ClubSeasons';
+import ProfileModal from './components/ProfileModal';
+import { profileSummary } from './lib/profile';
 import { defaultSeason, seasonForDate, sortSeasons, inRange } from './lib/seasons';
 import { 
   createUserWithEmailAndPassword, 
@@ -231,6 +233,7 @@ export default function App() {
   // ---- Install as an app (PWA) ---------------------------------------------
   // Chrome/Edge/Android fire `beforeinstallprompt`; we keep it and show our own
   // "Install App" button. iOS has no prompt, so the button opens instructions.
+  const [showProfile, setShowProfile] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [installHelp, setInstallHelp] = useState(null); // null | 'install' | 'push'
   const [isInstalled, setIsInstalled] = useState(isRunningInstalled);
@@ -273,7 +276,7 @@ export default function App() {
               name: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'Athlete'),
               email: firebaseUser.email,
               discipline: 'Fast Bowler',
-              bowlingArm: 'Right-Arm Fast'
+              bowlingArm: 'Right-arm'
             };
             await setDoc(userDocRef, profileData);
             setUserProfile(profileData);
@@ -285,7 +288,7 @@ export default function App() {
             name: firebaseUser.email ? firebaseUser.email.split('@')[0] : 'Athlete',
             email: firebaseUser.email,
             discipline: 'Fast Bowler',
-            bowlingArm: 'Right-Arm Fast'
+            bowlingArm: 'Right-arm'
           });
         }
       } else {
@@ -304,10 +307,10 @@ export default function App() {
         name: auth.currentUser.displayName || auth.currentUser.email?.split('@')[0] || 'Athlete',
         email: auth.currentUser.email,
         discipline: 'Fast Bowler',
-        bowlingArm: 'Right-Arm Fast'
+        bowlingArm: 'Right-arm'
       };
     }
-    return { uid: 'guest-user', name: 'Guest Athlete', email: 'guest@creasecraft.pro', discipline: 'Fast Bowler', bowlingArm: 'Right-Arm Fast' };
+    return { uid: 'guest-user', name: 'Guest Athlete', email: 'guest@creasecraft.pro', discipline: 'Fast Bowler', bowlingArm: 'Right-arm' };
   }, [userProfile]);
 
   // ---------------------------------------------------------------------------
@@ -451,7 +454,7 @@ export default function App() {
           name: fullName.trim() || email.split('@')[0],
           email: email.trim(),
           discipline: 'Fast Bowler',
-          bowlingArm: 'Right-Arm Fast',
+          bowlingArm: 'Right-arm',
           createdAt: new Date().toISOString()
         };
 
@@ -834,6 +837,20 @@ export default function App() {
         if (m.id === membershipDocId) return newRoles !== null && computeCapabilities(newRoles, defs).includes('*');
         return computeCapabilities(m.roles, defs).includes('*');
       });
+  };
+
+  // ---- Player profile ---------------------------------------------------------
+  // Saved to users/{uid}; the membership sync effect then copies the name and
+  // role onto the player's club memberships so rosters update too.
+  const saveProfile = async (patch) => {
+    if (!signedInUid) {
+      triggerNotify('Sign in to save your profile.', 'info');
+      return;
+    }
+    await updateDoc(doc(db, 'users', signedInUid), { ...patch, updatedAt: new Date().toISOString() });
+    setUserProfile(prev => ({ ...prev, ...patch }));
+    setShowProfile(false);
+    triggerNotify('Profile saved ✓', 'success');
   };
 
   // ---- Session attendance (coach's register) -------------------------------
@@ -1517,9 +1534,14 @@ export default function App() {
 
             <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1 rounded-xl text-xs">
               <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              <div className="text-left">
-                <span className="font-bold text-slate-100 block text-[11px]">{currentHuman.name}</span>
-              </div>
+              <button
+                type="button"
+                onClick={() => setShowProfile(true)}
+                title="Edit your profile"
+                className="text-left font-bold text-slate-100 hover:text-emerald-300 block text-[11px]"
+              >
+                {currentHuman.name}
+              </button>
               <button
                 onClick={handleSignOut}
                 className="ml-2 text-[10px] text-slate-400 hover:text-rose-400 font-bold bg-slate-950 px-2 py-0.5 rounded border border-slate-800"
@@ -1533,6 +1555,10 @@ export default function App() {
       </header>
 
       {installHelpModal}
+
+      {showProfile && (
+        <ProfileModal profile={currentHuman} onSave={saveProfile} onClose={() => setShowProfile(false)} />
+      )}
 
       {notification && (
         <div className="fixed bottom-6 right-6 z-50">
@@ -1641,12 +1667,18 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   <h2 className="text-xl font-extrabold text-white">{currentHuman.name}</h2>
                 </div>
-                <p className="text-xs text-slate-400 mt-1">
-                  Athlete Suite | Arm: {currentHuman.bowlingArm}
+                <p className="text-xs text-slate-400 mt-1" data-testid="profile-summary">
+                  {profileSummary(currentHuman) || 'Athlete Suite'}
                 </p>
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={() => setShowProfile(true)}
+                  className="bg-slate-950 hover:bg-slate-800 text-emerald-400 border border-slate-800 font-bold text-xs px-4 py-2.5 rounded-xl transition-all"
+                >
+                  ✏️ Edit Profile
+                </button>
                 <button
                   onClick={() => {
                     setActiveTab('personal-planner');
