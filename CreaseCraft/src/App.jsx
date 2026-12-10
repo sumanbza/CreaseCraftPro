@@ -23,9 +23,10 @@ import AttendanceSummary from './components/AttendanceSummary';
 import ClubSeasons from './components/ClubSeasons';
 import ProfileModal from './components/ProfileModal';
 import { profileSummary } from './lib/profile';
-import { daysBetween, PERSONAL } from './lib/workload';
+import { computeAcwr, PERSONAL } from './lib/workload';
 import LogSessionModal from './components/LogSessionModal';
 import WorkloadHistory from './components/WorkloadHistory';
+import WorkloadTrend from './components/WorkloadTrend';
 import { defaultSeason, seasonForDate, sortSeasons, inRange } from './lib/seasons';
 import { 
   createUserWithEmailAndPassword, 
@@ -1270,29 +1271,11 @@ export default function App() {
 
   const computeUserACWR = (userId) => {
     const userLogs = globalLogs.filter(l => l.userId === userId);
-
-    // Days ago by local calendar date (today = 0), so a session never slips
-    // into another day because of the time zone.
-    const processed = userLogs.map(s => {
-      const diffDays = Math.max(0, daysBetween(s.date, todayFormatted));
-      return { ...s, diffDays, workloadUnits: (s.balls || 0) * (s.rpe || 1) };
-    });
-
-    const acuteLogs = processed.filter(s => s.diffDays < 7);
-    const acuteWorkload = acuteLogs.reduce((sum, s) => sum + s.workloadUnits, 0);
-    const acuteBalls = acuteLogs.reduce((sum, s) => sum + s.balls, 0);
-
-    const chronicLogs = processed.filter(s => s.diffDays < 28);
-    const chronicSum = chronicLogs.reduce((sum, s) => sum + s.workloadUnits, 0);
-	const player = allUsers.find(u => (u.uid || u.id) === userId);
-    const athleteDiscipline = player?.discipline || '';
-    const isSpin = athleteDiscipline.toLowerCase().includes('spin');
-    const defaultChronicFloor = isSpin ? 300 : 180;
-    const chronicWorkload = chronicLogs.length > 0 ? Math.max(defaultChronicFloor, chronicSum / 4) : defaultChronicFloor;
-
-    const ratio = parseFloat((acuteWorkload / chronicWorkload).toFixed(2));
-    const latestSoreness = userLogs.length > 0 ? [...userLogs].sort((a,b) => new Date(b.date) - new Date(a.date))[0].soreness : 0;
-    const spikeLimit = isSpin ? 2.2 : 1.5;
+    const player = allUsers.find(u => (u.uid || u.id) === userId);
+    const isSpin = (player?.discipline || '').toLowerCase().includes('spin');
+    // Shared with the workload trend chart (lib/workload.js), so they always agree.
+    const { ratio, acuteWorkload, chronicWorkload, acuteBalls, spikeLimit } = computeAcwr(userLogs, todayFormatted, isSpin);
+    const latestSoreness = userLogs.length > 0 ? [...userLogs].sort((a,b) => String(b.date).localeCompare(String(a.date)))[0].soreness : 0;
 
     let status = 'Safe';
     let color = 'text-emerald-400';
@@ -1823,6 +1806,12 @@ export default function App() {
                 />
               </div>
             </div>
+
+            <WorkloadTrend
+              logs={myLogs}
+              today={todayFormatted}
+              isSpin={computeUserACWR(currentHuman.uid).isSpin}
+            />
           </div>
         )}
 

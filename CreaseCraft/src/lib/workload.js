@@ -36,3 +36,65 @@ export function validateLog({ date, balls, rpe, soreness, notes }, today) {
   if ((notes || '').length > LIMITS.notesMax) return `Keep notes under ${LIMITS.notesMax} characters.`;
   return null;
 }
+
+// ---- Acute:chronic workload ratio (ACWR) -------------------------------------
+// Workload units = balls × RPE. Acute = last 7 days (today counts as day 0);
+// chronic = last 28 days ÷ 4, never below a floor so a light history doesn't
+// inflate the ratio. Spin bowlers get a higher floor and spike limit.
+export const ACWR_LOW = 0.8;
+export const acwrLimits = (isSpin) => ({ spikeLimit: isSpin ? 2.2 : 1.5, chronicFloor: isSpin ? 300 : 180 });
+
+export function acwrStatus(ratio, spikeLimit) {
+  if (ratio > spikeLimit) return 'Spike';
+  if (ratio < ACWR_LOW) return 'Underprepared';
+  return 'Safe';
+}
+
+// ACWR as of a date, counting only sessions on or before it.
+export function computeAcwr(logs, asOf, isSpin) {
+  const { spikeLimit, chronicFloor } = acwrLimits(isSpin);
+  const dated = logs
+    .map(l => ({ l, ago: daysBetween(l.date, asOf) }))
+    .filter(x => x.l.date && x.ago >= 0);
+  const units = (l) => (Number(l.balls) || 0) * (Number(l.rpe) || 1);
+  const acute = dated.filter(x => x.ago < 7);
+  const chronic = dated.filter(x => x.ago < 28);
+  const acuteWorkload = acute.reduce((s, x) => s + units(x.l), 0);
+  const chronicSum = chronic.reduce((s, x) => s + units(x.l), 0);
+  const chronicWorkload = chronic.length > 0 ? Math.max(chronicFloor, chronicSum / 4) : chronicFloor;
+  const ratio = parseFloat((acuteWorkload / chronicWorkload).toFixed(2));
+  return {
+    ratio,
+    acuteWorkload,
+    chronicWorkload,
+    acuteBalls: acute.reduce((s, x) => s + (Number(x.l.balls) || 0), 0),
+    spikeLimit,
+    status: acwrStatus(ratio, spikeLimit),
+  };
+}
+
+const addDays = (iso, n) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + n));
+  return dt.toISOString().slice(0, 10);
+};
+
+// The last `weeks` 7-day blocks ending today, oldest first: balls, sessions and
+// the ACWR at the end of each block.
+export function weeklyTrend(logs, today, isSpin, weeks = 8) {
+  return Array.from({ length: weeks }, (_, i) => {
+    const weekEnd = addDays(today, -7 * (weeks - 1 - i));
+    const weekStart = addDays(weekEnd, -6);
+    const inWeek = logs.filter(l => l.date >= weekStart && l.date <= weekEnd);
+    const { ratio, status, spikeLimit } = computeAcwr(logs, weekEnd, isSpin);
+    return {
+      weekStart,
+      weekEnd,
+      sessions: inWeek.length,
+      balls: inWeek.reduce((s, l) => s + (Number(l.balls) || 0), 0),
+      ratio,
+      status,
+      spikeLimit,
+    };
+  });
+}
