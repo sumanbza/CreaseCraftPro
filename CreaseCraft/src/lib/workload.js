@@ -98,3 +98,32 @@ export function weeklyTrend(logs, today, isSpin, weeks = 8) {
     };
   });
 }
+
+// ---- Planning preview ----------------------------------------------------------
+// What a planned session would do to the ratio on its date, from the sessions
+// already logged. `before` = ratio that day without it, `after` = with it.
+// When it would spike, `suggestedBalls` is the most balls (in overs of 6) at
+// the same effort that stays within the limit, or 0 if even one over spikes.
+export function previewPlannedSession(logs, { date, balls, rpe }, isSpin) {
+  const b = Number(balls) || 0;
+  const r = Number(rpe) || 1;
+  const prior = logs.filter(l => l.date && l.date <= date);
+  const before = computeAcwr(prior, date, isSpin);
+  const withBalls = (n) => computeAcwr([...prior, { date, balls: n, rpe: r }], date, isSpin);
+  const after = withBalls(b);
+  let suggestedBalls = null;
+  if (after.status === 'Spike') {
+    suggestedBalls = 0;
+    for (let n = 6; n < b; n += 6) {
+      if (withBalls(n).ratio <= after.spikeLimit) suggestedBalls = n; else break;
+    }
+  }
+  return {
+    before: before.ratio,
+    after: after.ratio,
+    status: after.status,
+    spikeLimit: after.spikeLimit,
+    noLoad: b === 0,
+    suggestedBalls,
+  };
+}

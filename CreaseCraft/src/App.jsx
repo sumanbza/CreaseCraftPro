@@ -1607,6 +1607,8 @@ export default function App() {
           plan={personalEditor.plan}
           profile={currentHuman}
           drills={DRILLS_LIBRARY}
+          logs={myLogs}
+          isSpin={computeUserACWR(currentHuman.uid).isSpin}
           today={todayFormatted}
           onSave={savePersonalPlan}
           onClose={() => setPersonalEditor(null)}
