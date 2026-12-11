@@ -28,6 +28,9 @@ import LogSessionModal from './components/LogSessionModal';
 import WorkloadHistory from './components/WorkloadHistory';
 import WorkloadTrend from './components/WorkloadTrend';
 import DrillsChecklist from './components/DrillsChecklist';
+import ClubDrillsLibrary from './components/ClubDrillsLibrary';
+import MyDrillsModal from './components/MyDrillsModal';
+import { STARTER_DRILLS, drillsForPlayer, LIMITS as DRILL_LIMITS } from './lib/drillLibrary';
 import { weekStartMonday, toggleDrill } from './lib/drills';
 import PersonalSessionModal from './components/PersonalSessionModal';
 import { numberOr, oneWeekLater, reminderAtFor } from './lib/personalPlans';
@@ -40,12 +43,6 @@ import {
   onAuthStateChanged 
 } from 'firebase/auth';
 
-const DRILLS_LIBRARY = [
-  { id: 'd1', title: 'Shoulder Rotator Stability Band Walks', category: 'Pre-hab', reps: '3 sets x 12 reps', desc: 'Protects rotator cuff deceleration muscles during explosive release.' },
-  { id: 'd2', title: 'Thoracic Extension & Spinal Twist', category: 'Mobility', reps: '5 mins dynamic', desc: 'Increases thoracic spine mobility to prevent lumbar compression fractures.' },
-  { id: 'd3', title: 'Bottom-Hand Soft Isolation Drives', category: 'Technical', reps: '3 sets x 15 balls', desc: 'Teaches soft wrist impact when defending against turning spin deliveries.' }
-];
-
 const MASTER_CAPABILITIES_CATALOGUE = [
   { key: 'manage_club_settings', label: 'Manage Club Settings & Codes', category: 'Club & Roster' },
   { key: 'manage_squads', label: 'Create & Manage Sub-Squads', category: 'Club & Roster' },
@@ -57,6 +54,7 @@ const MASTER_CAPABILITIES_CATALOGUE = [
   { key: 'view_squad_schedule', label: 'View Assigned Squad Schedule & Polls', category: 'Planner & Allocator' },
   { key: 'view_poll_results', label: 'View Live Attendance Poll Results', category: 'Planner & Allocator' },
   { key: 'mark_attendance', label: 'Mark Session Attendance & View Attendance Summary', category: 'Planner & Allocator' },
+  { key: 'manage_drills', label: "Manage Drills Library & This Week's Drills", category: 'Planner & Allocator' },
   { key: 'broadcast_announcements', label: 'Broadcast Club & Squad Announcements', category: 'Communication' },
   { key: 'view_squad_health_matrix', label: 'View Squad Health & ACWR Matrix', category: 'Medical & Workload' },
   { key: 'log_own_workload', label: 'Verify & Log Personal Workload', category: 'Medical & Workload' }
@@ -351,7 +349,8 @@ export default function App() {
       { key: `roster:${clubId}`, collection: 'memberships', ref: byClub('memberships') },
       { key: `zonePlans:${clubId}`, collection: 'zone_plans', ref: byClub('zone_plans') },
       { key: `polls:${clubId}`, collection: 'poll_responses', ref: byClub('poll_responses') },
-      { key: `announcements:${clubId}`, collection: 'announcements', ref: byClub('announcements') }
+      { key: `announcements:${clubId}`, collection: 'announcements', ref: byClub('announcements') },
+      { key: `drills:${clubId}`, collection: 'drills', ref: byClub('drills') }
     );
     // Club workload logs are medical data: only members allowed to view the
     // squad health matrix may read them (enforced by the rules on `caps`).
@@ -373,6 +372,7 @@ export default function App() {
   const zonePlans = clubData.zone_plans || EMPTY_LIST;
   const pollResponses = clubData.poll_responses || EMPTY_LIST;
   const announcements = clubData.announcements || EMPTY_LIST;
+  const allClubDrills = clubData.drills || EMPTY_LIST;
   const attendanceRecords = useMemo(() => mergeById(ownData.attendance, clubData.attendance), [ownData.attendance, clubData.attendance]);
 
   // Other members' user documents (email, push token) are private, so names and
@@ -629,6 +629,7 @@ export default function App() {
     if (hasAnyCap(caps, PLANNER_CAPS)) return 'allocator';
     if (hasCap(caps, 'view_squad_health_matrix')) return 'matrix';
     if (hasAnyCap(caps, ROSTER_TAB_CAPS)) return 'roster';
+    if (hasCap(caps, 'manage_drills')) return 'drills';
     return 'announcements';
   };
 
@@ -880,6 +881,67 @@ export default function App() {
     }
   };
 
+  // ---- Drills: my own list, the club library and this week's drills ----------
+  const [showMyDrills, setShowMyDrills] = useState(false);
+  const myDrills = Array.isArray(userProfile?.myDrills) ? userProfile.myDrills : EMPTY_LIST;
+  const saveMyDrills = async (next) => {
+    if (!signedInUid) return;
+    const list = next.slice(0, DRILL_LIMITS.myDrillsMax);
+    await updateDoc(doc(db, 'users', signedInUid), { myDrills: list });
+    setUserProfile(p => ({ ...p, myDrills: list }));
+  };
+  const playerDrills = useMemo(
+    () => drillsForPlayer({ memberships: userMemberships, clubs, clubDrills: allClubDrills, myDrills }),
+    [userMemberships, clubs, allClubDrills, myDrills]
+  );
+  const currentClubDrills = useMemo(() => allClubDrills.filter(d => d.clubId === activeClubId), [allClubDrills, activeClubId]);
+
+  const createClubDrill = async (fields) => {
+    await addDoc(collection(db, 'drills'), { ...fields, clubId: activeClubId, createdBy: signedInUid, createdAt: new Date().toISOString() });
+    triggerNotify('Drill added ✓', 'success');
+  };
+  const updateClubDrill = async (id, fields) => {
+    await updateDoc(doc(db, 'drills', id), { ...fields, updatedAt: new Date().toISOString() });
+    triggerNotify('Drill saved ✓', 'success');
+  };
+  const saveDrillAssignments = async (next) => {
+    try {
+      await updateDoc(doc(db, 'clubs', activeClubId), { drillAssignments: next });
+    } catch (err) {
+      console.error('Error saving weekly drills:', err);
+      triggerNotify("Couldn't save this week's drills. Check your connection and try again.", 'info');
+    }
+  };
+  const deleteClubDrill = async (id) => {
+    try {
+      await deleteDoc(doc(db, 'drills', id));
+      // Take it off every weekly list too.
+      const a = currentClub.drillAssignments || {};
+      if (Object.values(a).some(list => Array.isArray(list) && list.includes(id))) {
+        const next = Object.fromEntries(Object.entries(a).map(([k, list]) => [k, (list || []).filter(x => x !== id)]));
+        await saveDrillAssignments(next);
+      }
+      triggerNotify('Drill deleted', 'success');
+    } catch (err) {
+      console.error('Error deleting drill:', err);
+      triggerNotify("Couldn't delete the drill. Check your connection and try again.", 'info');
+    }
+  };
+  const addStarterDrills = async () => {
+    try {
+      const batch = writeBatch(db);
+      const nowISO = new Date().toISOString();
+      STARTER_DRILLS.forEach(d => batch.set(doc(collection(db, 'drills')), {
+        ...d, videoUrl: '', clubId: activeClubId, createdBy: signedInUid, createdAt: nowISO,
+      }));
+      await batch.commit();
+      triggerNotify(`${STARTER_DRILLS.length} starter drills added ✓`, 'success');
+    } catch (err) {
+      console.error('Error adding starter drills:', err);
+      triggerNotify("Couldn't add the starter drills. Check your connection and try again.", 'info');
+    }
+  };
+
   // ---- Workload logs (Log Session, edit, delete) ------------------------------
   const myLogs = useMemo(() => globalLogs.filter(l => l.userId === currentHuman.uid), [globalLogs, currentHuman]);
   // Clubs a player may share a log with: those whose roles allow logging workload.
@@ -1000,7 +1062,7 @@ export default function App() {
       const defaultRoles = [
         { name: 'Admin', capabilities: ['*'] },
         { name: 'Player', capabilities: ['view_squad_schedule', 'log_own_workload'] },
-        { name: 'Head Coach', capabilities: ['manage_squads', 'manage_roster', 'create_zone_plans', 'edit_zone_plans', 'view_full_schedule', 'view_squad_health_matrix', 'view_poll_results', 'mark_attendance', 'broadcast_announcements'] }
+        { name: 'Head Coach', capabilities: ['manage_squads', 'manage_roster', 'create_zone_plans', 'edit_zone_plans', 'view_full_schedule', 'view_squad_health_matrix', 'view_poll_results', 'mark_attendance', 'manage_drills', 'broadcast_announcements'] }
       ];
 
       // The invite code is reserved in club_codes/{CODE}; the rules only allow
@@ -1649,11 +1711,15 @@ export default function App() {
 
       {installHelpModal}
 
+      {showMyDrills && (
+        <MyDrillsModal drills={myDrills} onSave={saveMyDrills} onClose={() => setShowMyDrills(false)} />
+      )}
+
       {personalEditor && (
         <PersonalSessionModal
           plan={personalEditor.plan}
           profile={currentHuman}
-          drills={DRILLS_LIBRARY}
+          drills={playerDrills.library}
           logs={myLogs}
           isSpin={computeUserACWR(currentHuman.uid).isSpin}
           today={todayFormatted}
@@ -1775,6 +1841,17 @@ export default function App() {
                   }`}
                 >
                   <IconUsers /> Club Roster & Capability Matrix
+                </button>
+              )}
+
+              {can('manage_drills') && (
+                <button
+                  onClick={() => setActiveTab('drills')}
+                  className={`flex items-center gap-2 px-5 py-3 border-b-2 font-bold text-xs transition-all ${
+                    activeTab === 'drills' ? 'border-emerald-500 text-emerald-400 bg-emerald-500/5' : 'border-transparent text-slate-400'
+                  }`}
+                >
+                  🏋️ Drills Library
                 </button>
               )}
 
@@ -2464,10 +2541,11 @@ export default function App() {
               </div>
 
               <DrillsChecklist
-                drills={DRILLS_LIBRARY}
+                drills={playerDrills.weekly}
                 drillChecks={userProfile?.drillChecks}
                 weekStart={drillWeekStart}
                 onToggle={handleToggleDrill}
+                onManageMine={signedInUid ? () => setShowMyDrills(true) : undefined}
               />
 
             </div>
@@ -2909,6 +2987,18 @@ export default function App() {
         )}
 
         {/* TAB 6: CLUB ROSTER & CAPABILITY MATRIX */}
+        {!isPersonalWorkspace && can('manage_drills') && activeTab === 'drills' && (
+          <ClubDrillsLibrary
+            club={currentClub}
+            drills={currentClubDrills}
+            onCreate={createClubDrill}
+            onUpdate={updateClubDrill}
+            onDelete={deleteClubDrill}
+            onAddStarter={addStarterDrills}
+            onSaveAssignments={saveDrillAssignments}
+          />
+        )}
+
         {!isPersonalWorkspace && ROSTER_TAB_CAPS.some(can) && activeTab === 'roster' && (
           <div className="space-y-6">
             {can('manage_roster') && (

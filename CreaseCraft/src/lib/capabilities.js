@@ -38,7 +38,7 @@ export const PLANNER_CAPS = ['create_zone_plans', 'edit_zone_plans', 'view_full_
 export const ROSTER_TAB_CAPS = ['manage_roster', 'manage_squads', 'configure_roles', 'manage_club_settings'];
 export const CLUB_VIEW_CAPS = [
   ...PLANNER_CAPS, ...ROSTER_TAB_CAPS,
-  'broadcast_announcements', 'view_squad_health_matrix',
+  'broadcast_announcements', 'view_squad_health_matrix', 'manage_drills',
 ];
 export const hasAnyCap = (caps, keys) => keys.some(k => hasCap(caps, k));
 

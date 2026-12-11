@@ -60,6 +60,7 @@ service cloud.firestore {
       allow update: if unchanged('createdBy') && (
            (changedKeys().hasOnly(['squads']) && hasCap(clubId, 'manage_squads'))
         || (changedKeys().hasOnly(['customRoles']) && hasCap(clubId, 'configure_roles'))
+        || (changedKeys().hasOnly(['drillAssignments']) && hasCap(clubId, 'manage_drills'))
         || hasCap(clubId, 'manage_club_settings')
       );
 
@@ -159,6 +160,31 @@ service cloud.firestore {
       allow update: if resource.data.userId == uid()
         && unchanged('userId') && unchanged('clubId') && unchanged('planId');
       allow delete: if signedIn() && resource.data.userId == uid();
+    }
+
+    // ------------------------------------------------------- drills library
+    // Club drills: members read; members with manage_drills write.
+    match /drills/{drillId} {
+      function validDrill() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['clubId', 'title', 'category', 'reps', 'desc', 'videoUrl', 'roles', 'createdBy', 'createdAt', 'updatedAt'])
+          && d.clubId is string
+          && d.title is string && d.title.size() > 0 && d.title.size() <= 80
+          && d.category is string
+          && d.get('reps', '') is string && d.get('reps', '').size() <= 40
+          && d.get('desc', '') is string && d.get('desc', '').size() <= 400
+          && d.get('videoUrl', '') is string
+          && (d.get('videoUrl', '') == '' || d.get('videoUrl', '').matches('https://.*'))
+          && d.get('roles', []) is list;
+      }
+      allow read: if isMember(resource.data.clubId);
+      allow create: if validDrill()
+        && hasCap(request.resource.data.clubId, 'manage_drills')
+        && request.resource.data.createdBy == uid();
+      allow update: if validDrill()
+        && unchanged('clubId') && unchanged('createdBy')
+        && hasCap(resource.data.clubId, 'manage_drills');
+      allow delete: if hasCap(resource.data.clubId, 'manage_drills');
     }
 
     // ---------------------------------------------------- session attendance
