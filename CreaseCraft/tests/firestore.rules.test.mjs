@@ -121,6 +121,22 @@ await no('name snapshot must be text', att(A, 'pete', { userName: 42 }));
 await ok('admin reads the club register', getDocs(byClub(A, 'attendance', cid)));
 await ok('admin clears a mark', deleteDoc(doc(A, `attendance/${plan.id}_bob`)));
 
+// drills library
+const drill = (extra = {}) => ({ clubId: cid, title: 'Side plank', category: 'Strength', reps: '3 x 30 s', desc: '', videoUrl: '', roles: [], createdBy: 'alice', createdAt: 'x', ...extra });
+const dref = doc(collection(A, 'drills'));
+await ok('admin adds a club drill', setDoc(dref, drill()));
+await ok('admin edits it', updateDoc(dref, { reps: '3 x 45 s', updatedAt: 'y' }));
+await ok('member reads club drills', getDocs(byClub(B, 'drills', cid)));
+await no('outsider cannot read club drills', getDocs(byClub(C, 'drills', cid)));
+await no('member without Manage Drills cannot add', setDoc(doc(collection(B, 'drills')), drill({ createdBy: 'bob' })));
+await no('member without Manage Drills cannot edit', updateDoc(doc(B, `drills/${dref.id}`), { title: 'Hacked' }));
+await no('video link must be https', setDoc(doc(collection(A, 'drills')), drill({ videoUrl: 'javascript:alert(1)' })));
+await no('name required', setDoc(doc(collection(A, 'drills')), drill({ title: '' })));
+await no("can't move a drill to another club", updateDoc(dref, { clubId: 'other-club' }));
+await ok('admin sets weekly drills', updateDoc(doc(A, `clubs/${cid}`), { drillAssignments: { ALL: [dref.id] } }));
+await no('member without Manage Drills cannot set weekly drills', updateDoc(doc(B, `clubs/${cid}`), { drillAssignments: { ALL: [] } }));
+await ok('admin deletes the drill', deleteDoc(dref));
+
 // personal plans
 const pp = await addDoc(collection(B, 'personal_plans'), { userId: 'bob', title: 'mine' });
 await ok('owner reads personal plans', getDocs(query(collection(B, 'personal_plans'), where('userId', '==', 'bob'))));

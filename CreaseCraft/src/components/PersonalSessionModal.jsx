@@ -301,7 +301,11 @@ export default function PersonalSessionModal({
                 className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-300"
               >
                 <option value="">+ Add from drills library…</option>
-                {drills.map(d => <option key={d.id} value={d.id}>{d.title}</option>)}
+                {[...new Set(drills.map(d => d.sourceLabel || 'Drills'))].map(group => (
+                  <optgroup key={group} label={group}>
+                    {drills.filter(d => (d.sourceLabel || 'Drills') === group).map(d => <option key={d.id} value={d.id}>{d.title}</option>)}
+                  </optgroup>
+                ))}
               </select>
             </div>
           </fieldset>
