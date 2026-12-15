@@ -29,8 +29,8 @@ import WorkloadHistory from './components/WorkloadHistory';
 import WorkloadTrend from './components/WorkloadTrend';
 import DrillsChecklist from './components/DrillsChecklist';
 import ClubDrillsLibrary from './components/ClubDrillsLibrary';
-import MyDrillsModal from './components/MyDrillsModal';
-import { STARTER_DRILLS, drillsForPlayer, LIMITS as DRILL_LIMITS } from './lib/drillLibrary';
+import PlayerDrillsLibrary from './components/PlayerDrillsLibrary';
+import { drillsForPlayer, newDrillId, LIMITS as DRILL_LIMITS } from './lib/drillLibrary';
 import { weekStartMonday, toggleDrill } from './lib/drills';
 import PersonalSessionModal from './components/PersonalSessionModal';
 import { numberOr, oneWeekLater, reminderAtFor } from './lib/personalPlans';
@@ -882,18 +882,53 @@ export default function App() {
   };
 
   // ---- Drills: my own list, the club library and this week's drills ----------
-  const [showMyDrills, setShowMyDrills] = useState(false);
   const myDrills = Array.isArray(userProfile?.myDrills) ? userProfile.myDrills : EMPTY_LIST;
-  const saveMyDrills = async (next) => {
-    if (!signedInUid) return;
-    const list = next.slice(0, DRILL_LIMITS.myDrillsMax);
-    await updateDoc(doc(db, 'users', signedInUid), { myDrills: list });
-    setUserProfile(p => ({ ...p, myDrills: list }));
-  };
+  const myWeekIds = Array.isArray(userProfile?.myWeekIds) ? userProfile.myWeekIds : undefined;
   const playerDrills = useMemo(
-    () => drillsForPlayer({ memberships: userMemberships, clubs, clubDrills: allClubDrills, myDrills }),
-    [userMemberships, clubs, allClubDrills, myDrills]
+    () => drillsForPlayer({ memberships: userMemberships, clubs, clubDrills: allClubDrills, myDrills, myWeekIds }),
+    [userMemberships, clubs, allClubDrills, myDrills, myWeekIds]
   );
+  // Saves my own drills and/or my weekly picks (both private, on my profile).
+  const saveMyDrillData = async (patch) => {
+    if (!signedInUid) return;
+    await updateDoc(doc(db, 'users', signedInUid), patch);
+    setUserProfile(p => ({ ...p, ...patch }));
+  };
+  const knownDrillIds = new Set(playerDrills.library.map(d => d.id));
+  const currentPicks = () => [...playerDrills.pickedIds].filter(id => knownDrillIds.has(id));
+  const toggleMyWeekDrill = async (id) => {
+    const picks = currentPicks();
+    const next = picks.includes(id) ? picks.filter(x => x !== id) : [...picks, id];
+    if (next.length > DRILL_LIMITS.myWeekMax) { triggerNotify(`You can have up to ${DRILL_LIMITS.myWeekMax} drills in your week.`, 'info'); return; }
+    try {
+      await saveMyDrillData({ myWeekIds: next });
+    } catch (err) {
+      console.error('Error saving my week:', err);
+      triggerNotify("Couldn't save your week. Check your connection and try again.", 'info');
+    }
+  };
+  // Thrown errors are shown inside the drill form.
+  const saveMyDrill = async (fields, existingId) => {
+    if (existingId) {
+      await saveMyDrillData({ myDrills: myDrills.map(d => d.id === existingId ? { ...d, ...fields } : d) });
+      triggerNotify('Drill saved ✓', 'success');
+      return;
+    }
+    if (myDrills.length >= DRILL_LIMITS.myDrillsMax) throw new Error('full');
+    const drill = { id: newDrillId(), ...fields };
+    // A new drill goes straight into my week.
+    await saveMyDrillData({ myDrills: [...myDrills, drill], myWeekIds: [...currentPicks(), drill.id].slice(0, DRILL_LIMITS.myWeekMax) });
+    triggerNotify('Drill added to your week ✓', 'success');
+  };
+  const deleteMyDrill = async (id) => {
+    try {
+      await saveMyDrillData({ myDrills: myDrills.filter(d => d.id !== id), myWeekIds: currentPicks().filter(x => x !== id) });
+      triggerNotify('Drill deleted', 'success');
+    } catch (err) {
+      console.error('Error deleting drill:', err);
+      triggerNotify("Couldn't delete the drill. Check your connection and try again.", 'info');
+    }
+  };
   const currentClubDrills = useMemo(() => allClubDrills.filter(d => d.clubId === activeClubId), [allClubDrills, activeClubId]);
 
   const createClubDrill = async (fields) => {
@@ -927,21 +962,6 @@ export default function App() {
       triggerNotify("Couldn't delete the drill. Check your connection and try again.", 'info');
     }
   };
-  const addStarterDrills = async () => {
-    try {
-      const batch = writeBatch(db);
-      const nowISO = new Date().toISOString();
-      STARTER_DRILLS.forEach(d => batch.set(doc(collection(db, 'drills')), {
-        ...d, videoUrl: '', clubId: activeClubId, createdBy: signedInUid, createdAt: nowISO,
-      }));
-      await batch.commit();
-      triggerNotify(`${STARTER_DRILLS.length} starter drills added ✓`, 'success');
-    } catch (err) {
-      console.error('Error adding starter drills:', err);
-      triggerNotify("Couldn't add the starter drills. Check your connection and try again.", 'info');
-    }
-  };
-
   // ---- Workload logs (Log Session, edit, delete) ------------------------------
   const myLogs = useMemo(() => globalLogs.filter(l => l.userId === currentHuman.uid), [globalLogs, currentHuman]);
   // Clubs a player may share a log with: those whose roles allow logging workload.
@@ -1711,10 +1731,6 @@ export default function App() {
 
       {installHelpModal}
 
-      {showMyDrills && (
-        <MyDrillsModal drills={myDrills} onSave={saveMyDrills} onClose={() => setShowMyDrills(false)} />
-      )}
-
       {personalEditor && (
         <PersonalSessionModal
           plan={personalEditor.plan}
@@ -1793,6 +1809,15 @@ export default function App() {
                 }`}
               >
                 <IconUser /> Training Planner
+              </button>
+
+              <button
+                onClick={() => setActiveTab('my-drills')}
+                className={`flex items-center gap-2 px-5 py-3 border-b-2 font-bold text-xs transition-all ${
+                  activeTab === 'my-drills' ? 'border-emerald-500 text-emerald-400 bg-emerald-500/5' : 'border-transparent text-slate-400'
+                }`}
+              >
+                🏋️ Drills
               </button>
 
               <button
@@ -1982,6 +2007,18 @@ export default function App() {
         )}
 
         {/* TAB 2: UNIFIED TRAINING PLANNER */}
+        {isPersonalWorkspace && activeTab === 'my-drills' && (
+          <PlayerDrillsLibrary
+            library={playerDrills.library}
+            setByCoach={playerDrills.setByCoach}
+            pickedIds={playerDrills.pickedIds}
+            myDrillCount={myDrills.length}
+            onTogglePick={toggleMyWeekDrill}
+            onSaveMine={saveMyDrill}
+            onDeleteMine={deleteMyDrill}
+          />
+        )}
+
         {isPersonalWorkspace && activeTab === 'personal-planner' && (
           <div className="space-y-6">
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
@@ -2545,7 +2582,7 @@ export default function App() {
                 drillChecks={userProfile?.drillChecks}
                 weekStart={drillWeekStart}
                 onToggle={handleToggleDrill}
-                onManageMine={signedInUid ? () => setShowMyDrills(true) : undefined}
+                onManageMine={() => setActiveTab('my-drills')}
               />
 
             </div>
@@ -2994,7 +3031,6 @@ export default function App() {
             onCreate={createClubDrill}
             onUpdate={updateClubDrill}
             onDelete={deleteClubDrill}
-            onAddStarter={addStarterDrills}
             onSaveAssignments={saveDrillAssignments}
           />
         )}
