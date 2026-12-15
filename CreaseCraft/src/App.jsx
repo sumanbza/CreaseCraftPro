@@ -929,6 +929,9 @@ export default function App() {
       triggerNotify("Couldn't delete the drill. Check your connection and try again.", 'info');
     }
   };
+  // Personal sessions use the global drills and the player's own drills only;
+  // club drills reach players only as their coach's weekly drills.
+  const personalSessionDrills = useMemo(() => playerDrills.library.filter(d => d.source !== 'club'), [playerDrills]);
   const currentClubDrills = useMemo(() => allClubDrills.filter(d => d.clubId === activeClubId), [allClubDrills, activeClubId]);
 
   const createClubDrill = async (fields) => {
@@ -942,9 +945,11 @@ export default function App() {
   const saveDrillAssignments = async (next) => {
     try {
       await updateDoc(doc(db, 'clubs', activeClubId), { drillAssignments: next });
+      return true;
     } catch (err) {
       console.error('Error saving weekly drills:', err);
       triggerNotify("Couldn't save this week's drills. Check your connection and try again.", 'info');
+      return false;
     }
   };
   const deleteClubDrill = async (id) => {
@@ -1735,7 +1740,7 @@ export default function App() {
         <PersonalSessionModal
           plan={personalEditor.plan}
           profile={currentHuman}
-          drills={playerDrills.library}
+          drills={personalSessionDrills}
           logs={myLogs}
           isSpin={computeUserACWR(currentHuman.uid).isSpin}
           today={todayFormatted}

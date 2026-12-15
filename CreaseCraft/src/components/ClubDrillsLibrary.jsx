@@ -21,7 +21,12 @@ export default function ClubDrillsLibrary({ club, drills, onCreate, onUpdate, on
   const [showPicker, setShowPicker] = useState(true);
 
   const squads = Array.isArray(club.squads) ? club.squads : [];
-  const assignments = club.drillAssignments || {};
+  // Show a tick straight away: my latest change, until the club's saved
+  // weekly drills change (my save arriving, or another coach's edit).
+  const saved = club.drillAssignments || {};
+  const savedKey = JSON.stringify(saved);
+  const [pending, setPending] = useState(null); // { base: savedKey, value }
+  const assignments = pending && pending.base === savedKey ? pending.value : saved;
   const targetName = (key) => key === ALL_SQUADS ? 'Whole club' : (squads.find(s => s.id === key)?.name || 'Old squad');
   const clubSorted = [...drills].sort(byCategory);
   const globalSorted = [...GLOBAL_DRILLS].sort(byCategory);
@@ -37,7 +42,11 @@ export default function ClubDrillsLibrary({ club, drills, onCreate, onUpdate, on
 
   const toggleWeekly = (id) => {
     const list = targetList.includes(id) ? targetList.filter(x => x !== id) : [...targetList, id];
-    return run(() => onSaveAssignments({ ...assignments, [target]: list.filter(x => known.has(x)) }));
+    const next = { ...assignments, [target]: list.filter(x => known.has(x)) };
+    setPending({ base: savedKey, value: next });
+    return run(async () => {
+      if (!(await onSaveAssignments(next))) setPending(null); // failed: show the saved list again
+    });
   };
 
   const remove = (d) => {
