@@ -930,7 +930,7 @@ export default function App() {
     }
   };
   // Personal sessions use the global drills and the player's own drills only;
-  // club drills stay with the club (they reach players through the weekly checklist).
+  // club drills reach players only as their coach's weekly drills.
   const personalSessionDrills = useMemo(() => playerDrills.library.filter(d => d.source !== 'club'), [playerDrills]);
   const currentClubDrills = useMemo(() => allClubDrills.filter(d => d.clubId === activeClubId), [allClubDrills, activeClubId]);
 

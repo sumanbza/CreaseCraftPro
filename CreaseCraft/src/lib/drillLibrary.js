@@ -97,7 +97,7 @@ export function assignedDrillIds(assignments, squadIds) {
 
 /**
  * What a player sees.
- *   library: every drill they can use: global, their clubs' drills, their own.
+ *   library: global drills, their own drills, and the club drills their coaches set for them this week.
  *   weekly:  drills set by their coaches (whole club + their squads) plus the
  *            drills they picked for their week (see `picked` below for the
  *            starting picks before a player has chosen any).
@@ -112,8 +112,8 @@ export function drillsForPlayer({ memberships, clubs, clubDrills, myDrills, myWe
   };
   const club = clubDrills.map(d => ({ ...d, source: 'club', sourceLabel: clubLabel(d.clubId) }));
   const mine = (myDrills || []).map(d => ({ ...d, source: 'mine', sourceLabel: 'My drill' }));
-  const library = [...GLOBAL_DRILLS, ...club, ...mine];
-  const byId = new Map(library.map(d => [d.id, d]));
+  const all = [...GLOBAL_DRILLS, ...club, ...mine];
+  const byId = new Map(all.map(d => [d.id, d]));
 
   const setByCoach = new Set();
   for (const m of memberships) {
@@ -129,8 +129,11 @@ export function drillsForPlayer({ memberships, clubs, clubDrills, myDrills, myWe
   // suggestions when no coach has set drills for them.
   const picked = Array.isArray(myWeekIds) ? myWeekIds
     : [...(setByCoach.size ? [] : DEFAULT_WEEKLY_IDS), ...mine.map(d => d.id)];
-  const ids = [...setByCoach, ...picked.filter(id => !setByCoach.has(id))];
+  // Players pick from global drills and their own; club drills reach them only when a coach sets them.
+  const pickable = (id) => byId.get(id) && byId.get(id).source !== 'club';
+  const ids = [...setByCoach, ...picked.filter(id => !setByCoach.has(id) && pickable(id))];
   const weekly = ids.map(id => byId.get(id)).filter(Boolean);
+  const library = all.filter(d => d.source !== 'club' || setByCoach.has(d.id));
   return { weekly, library, setByCoach, pickedIds: new Set(picked) };
 }
 
