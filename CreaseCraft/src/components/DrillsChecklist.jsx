@@ -4,7 +4,7 @@ import { checkedThisWeek } from '../lib/drills';
  * Recommended conditioning & drills, ticked off for the current week.
  * Props: drills ([{ id, title, category, reps, desc, videoUrl?, sourceLabel? }]),
  *        drillChecks (saved value), weekStart ('YYYY-MM-DD' Monday), onToggle(id),
- *        onManageMine() (optional: opens the player's own drills)
+ *        onManageMine() (optional: opens the Drills page)
  */
 export default function DrillsChecklist({ drills, drillChecks, weekStart, onToggle, onManageMine }) {
   const done = checkedThisWeek(drillChecks, weekStart);
@@ -19,9 +19,9 @@ export default function DrillsChecklist({ drills, drillChecks, weekStart, onTogg
             {count} of {drills.length} done this week
           </span>
         </div>
-        <p className="text-xs text-slate-400 mt-1">This week's drills from your club and your own list. Your ticks are saved and reset every Monday.</p>
+        <p className="text-xs text-slate-400 mt-1">This week's drills from your coach and the ones you picked. Your ticks are saved and reset every Monday.</p>
         {onManageMine && (
-          <button type="button" onClick={onManageMine} className="mt-2 text-[11px] font-bold text-emerald-400 hover:text-emerald-300">+ Manage my drills</button>
+          <button type="button" onClick={onManageMine} className="mt-2 text-[11px] font-bold text-emerald-400 hover:text-emerald-300">Choose drills for my week →</button>
         )}
       </div>
 
