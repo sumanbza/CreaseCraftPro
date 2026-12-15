@@ -134,4 +134,19 @@ export function drillsForPlayer({ memberships, clubs, clubDrills, myDrills, myWe
   return { weekly, library, setByCoach, pickedIds: new Set(picked) };
 }
 
+// Drills grouped by category, in CATEGORIES order (anything else last),
+// each group sorted by drill name: [{ category, drills }].
+export function groupByCategory(drills) {
+  const rank = (c) => { const i = CATEGORIES.indexOf(c); return i === -1 ? CATEGORIES.length : i; };
+  const sorted = [...drills].sort((a, b) =>
+    rank(a.category) - rank(b.category) || (a.category || '').localeCompare(b.category || '') || a.title.localeCompare(b.title));
+  const groups = [];
+  for (const d of sorted) {
+    const category = d.category || 'Other';
+    if (groups.length === 0 || groups[groups.length - 1].category !== category) groups.push({ category, drills: [] });
+    groups[groups.length - 1].drills.push(d);
+  }
+  return groups;
+}
+
 export const newDrillId = () => `my-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;

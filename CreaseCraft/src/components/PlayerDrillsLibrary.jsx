@@ -1,9 +1,7 @@
 import { useState } from 'react';
-import { CATEGORIES, LIMITS } from '../lib/drillLibrary';
+import { CATEGORIES, LIMITS, groupByCategory } from '../lib/drillLibrary';
 import DrillEditorModal from './DrillEditorModal';
 import DrillCard from './DrillCard';
-
-const byCategory = (a, b) => CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category) || a.title.localeCompare(b.title);
 
 /**
  * A player's drills page: browse global, club and own drills, pick drills for
@@ -20,8 +18,7 @@ export default function PlayerDrillsLibrary({ library, setByCoach, pickedIds, my
 
   const sources = ['All', ...new Set(library.map(d => d.sourceLabel))];
   const shown = library
-    .filter(d => (source === 'All' || d.sourceLabel === source) && (filter === 'All' || d.category === filter))
-    .sort(byCategory);
+    .filter(d => (source === 'All' || d.sourceLabel === source) && (filter === 'All' || d.category === filter));
   const inWeek = (id) => setByCoach.has(id) || pickedIds.has(id);
   const weekCount = library.filter(d => inWeek(d.id)).length;
   const full = myDrillCount >= LIMITS.myDrillsMax;
@@ -58,8 +55,11 @@ export default function PlayerDrillsLibrary({ library, setByCoach, pickedIds, my
       </div>
 
       {shown.length === 0 && <p className="text-xs text-slate-500">{source === 'My drill' ? "You haven't added any drills of your own yet." : 'No drills here.'}</p>}
+      {groupByCategory(shown).map(group => (
+      <section key={group.category} aria-label={group.category} className="space-y-2">
+      <h3 className="text-xs font-bold uppercase tracking-wide text-slate-400">{group.category} <span className="text-slate-600 font-semibold">({group.drills.length})</span></h3>
       <ul className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {shown.map(d => (
+        {group.drills.map(d => (
           <DrillCard key={d.id} drill={d} testId="player-drill" sourceLabel={d.sourceLabel}>
             {setByCoach.has(d.id) ? (
               <span className="text-[11px] font-bold text-emerald-300">✓ Set by your coach this week</span>
@@ -81,6 +81,8 @@ export default function PlayerDrillsLibrary({ library, setByCoach, pickedIds, my
           </DrillCard>
         ))}
       </ul>
+      </section>
+      ))}
       <p className="text-[11px] text-slate-500">{myDrillCount} of {LIMITS.myDrillsMax} own drills used.</p>
 
       {editor && (
